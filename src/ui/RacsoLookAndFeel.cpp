@@ -32,6 +32,58 @@ RacsoLookAndFeel::RacsoLookAndFeel()
     setColour(juce::PopupMenu::highlightedTextColourId, juce::Colours::white);
     setColour(juce::TooltipWindow::backgroundColourId, juce::Colour(0xff1a1a1a));
     setColour(juce::TooltipWindow::textColourId, theme::textMain);
+    setColour(juce::TooltipWindow::outlineColourId, theme::buttonEdge);
+
+    // Combo boxes, text fields, lists and dialogs (Task 16 popovers).
+    setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff101010));
+    setColour(juce::ComboBox::textColourId, theme::textMain);
+    setColour(juce::ComboBox::arrowColourId, theme::textDim);
+    setColour(juce::ComboBox::focusedOutlineColourId, theme::buttonEdge.brighter(0.4f));
+    setColour(juce::ComboBox::buttonColourId, theme::buttonBg);
+    setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff101010));
+    setColour(juce::TextEditor::textColourId, theme::textMain);
+    setColour(juce::TextEditor::outlineColourId, theme::buttonEdge);
+    setColour(juce::TextEditor::focusedOutlineColourId, theme::lcdText.withAlpha(0.6f));
+    setColour(juce::TextEditor::highlightColourId, theme::lcdText.withAlpha(0.25f));
+    setColour(juce::TextEditor::highlightedTextColourId, juce::Colours::white);
+    setColour(juce::CaretComponent::caretColourId, theme::lcdText);
+    setColour(juce::ListBox::backgroundColourId, juce::Colour(0xff0e0e0e));
+    setColour(juce::ListBox::textColourId, theme::textMain);
+    setColour(juce::ScrollBar::thumbColourId, juce::Colour(0xff4a4d52));
+    setColour(juce::AlertWindow::backgroundColourId, theme::sectionBg);
+    setColour(juce::AlertWindow::textColourId, theme::textMain);
+    setColour(juce::AlertWindow::outlineColourId, theme::buttonEdge);
+    setColour(juce::Label::textColourId, theme::textMain);
+}
+
+juce::Font RacsoLookAndFeel::getComboBoxFont(juce::ComboBox& box)
+{
+    return theme::ui(juce::jlimit(11.0f, 14.0f, static_cast<float>(box.getHeight()) * 0.55f));
+}
+
+void RacsoLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bool, int, int, int, int, juce::ComboBox& box)
+{
+    const auto b = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)).reduced(0.5f);
+    constexpr float corner = 3.0f;
+    g.setColour(box.findColour(juce::ComboBox::backgroundColourId));
+    g.fillRoundedRectangle(b, corner);
+    g.setColour(box.isMouseOver(true) ? theme::buttonEdge.brighter(0.3f) : theme::buttonEdge);
+    g.drawRoundedRectangle(b, corner, 1.0f);
+
+    // Small chevron on the right.
+    const float cx = b.getRight() - 11.0f, cy = b.getCentreY();
+    juce::Path chevron;
+    chevron.startNewSubPath(cx - 3.5f, cy - 1.5f);
+    chevron.lineTo(cx, cy + 2.0f);
+    chevron.lineTo(cx + 3.5f, cy - 1.5f);
+    g.setColour(box.findColour(juce::ComboBox::arrowColourId).withAlpha(box.isEnabled() ? 1.0f : 0.4f));
+    g.strokePath(chevron, juce::PathStrokeType(1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
+void RacsoLookAndFeel::positionComboBoxText(juce::ComboBox& box, juce::Label& label)
+{
+    label.setBounds(4, 1, box.getWidth() - 24, box.getHeight() - 2);
+    label.setFont(getComboBoxFont(box));
 }
 
 // ---------------------------------------------------------------------------------------------

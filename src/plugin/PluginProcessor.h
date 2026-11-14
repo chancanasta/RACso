@@ -14,8 +14,10 @@
 #include "dsp/ParamSnapshot.h"
 #include "dsp/Params.h"
 #include "dsp/WaveBank.h"
+#include "plugin/MidiLearn.h"
 #include "plugin/Patch.h"
 #include "plugin/PresetManager.h"
+#include "plugin/Settings.h"
 
 namespace racso
 {
@@ -54,6 +56,11 @@ namespace racso
 //   patch's recipes and its publish supersedes the staged set. Superseded sets are retired by the
 //   existing 30 Hz timer's WaveBank::collectGarbage() (the one GC driver; no separate editor
 //   timer). The destructor stops the pool before any member the job uses is destroyed.
+// - MIDI learn (Task 16): processBlock hands every host CC to MidiLearn::handleCC (lock-free table
+//   lookup + SPSC FIFO, see MidiLearn.h); the 30 Hz timer drains it on the message thread. A CC that
+//   is mapped (or captured by an armed learn) is removed from the MIDI the engine sees, so a learned
+//   CC 1 / 11 / 64 replaces the built-in handling; unmapped CCs behave as before. Mappings are saved
+//   to Settings "midiLearn" whenever they change and loaded at construction.
 // - The wheels are latest-value atomics (pitch bend 0..16383, CC 1 0..127); processBlock emits a
 //   bend / CC 1 event only when the value changed since the last block.
 
@@ -111,7 +118,9 @@ public:
     static inline std::function<juce::AudioProcessorEditor*(RacsoProcessor&)> editorFactory;
 
     // userPresetFolderOverride: tests; empty -> %USERPROFILE%\Documents\RACso\Presets.
-    explicit RacsoProcessor(juce::File userPresetFolderOverride = {});
+    // settingsFileOverride: tests; empty -> <userPresetFolderOverride>/settings.xml when a preset
+    // folder override is given (tests never touch the user's settings), else Settings::file().
+    explicit RacsoProcessor(juce::File userPresetFolderOverride = {}, juce::File settingsFileOverride = {});
     ~RacsoProcessor() override;
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
@@ -157,6 +166,10 @@ public:
     const ChordMemory& chordMemory() const noexcept { return engine_.chordMemory(); }
     const Engine& engine() const noexcept { return engine_; }
     PresetManager& presets() noexcept { return presets_; }
+    MidiLearn& midiLearn() noexcept { return midiLearn_; }
+    Settings& settings() noexcept { return settings_; }
+    // Message thread: apply queued MIDI-learn values / mappings now (the timer does this ~30 Hz).
+    void dispatchPendingMidiLearn();
 
     // On-screen keyboard state (message thread only); its note events are queued to the audio
     // thread. Lives here so held notes survive the editor being closed and reopened.
@@ -188,13 +201,15 @@ public:
 
 private:
     void runHarmonicBuilds(); // builder thread: builds the latest request until none is pending
-    void timerCallback() override; // message thread: pending program change + wave-set GC
+    void timerCallback() override; // message thread: program change, MIDI learn, wave-set GC
     void handleNoteOn(juce::MidiKeyboardState*, int channel, int note, float velocity) override;
     void handleNoteOff(juce::MidiKeyboardState*, int channel, int note, float velocity) override;
 
     ParamSnapshot snapshot_; // after apvts: resolves its parameter pointers from it
     Engine engine_;
     PresetManager presets_;
+    Settings settings_;
+    MidiLearn midiLearn_;
     std::atomic<int> pendingProgram_ { -1 };
     juce::MidiKeyboardState keyboardState_;
     UiMidiQueue uiMidi_;

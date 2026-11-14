@@ -2,13 +2,19 @@
 
 namespace racso
 {
-Settings::Settings(juce::File fileOverride) : file_(fileOverride == juce::File() ? file() : fileOverride)
+Settings::Settings(juce::File fileOverride)
+    : file_(fileOverride == juce::File() ? file() : fileOverride), values_(readFile(file_))
 {
-    if (!file_.existsAsFile())
-        return;
-    const auto root = juce::parseXML(file_);
+}
+
+juce::NamedValueSet Settings::readFile(const juce::File& f)
+{
+    juce::NamedValueSet values;
+    if (!f.existsAsFile())
+        return values;
+    const auto root = juce::parseXML(f);
     if (root == nullptr || !root->hasTagName("RACsoSettings"))
-        return;
+        return values;
     for (const auto* e : root->getChildWithTagNameIterator("Value"))
     {
         const auto key = e->getStringAttribute("key");
@@ -17,8 +23,9 @@ Settings::Settings(juce::File fileOverride) : file_(fileOverride == juce::File()
         const auto json = e->getStringAttribute("json").trim();
         const juce::var v = juce::JSON::fromString(json); // any JSON value; void on a parse error
         if (!v.isVoid() || json == "null")
-            values_.set(key, v);
+            values.set(key, v);
     }
+    return values;
 }
 
 juce::File Settings::file()
@@ -40,6 +47,7 @@ void Settings::set(const juce::String& key, const juce::var& value)
 {
     const juce::ScopedLock sl(lock_);
     values_.set(key, value);
+    dirty_.addIfNotAlreadyThere(key);
 }
 
 void Settings::save()
@@ -47,14 +55,23 @@ void Settings::save()
     juce::XmlElement root("RACsoSettings");
     {
         const juce::ScopedLock sl(lock_);
+        // Merge: the file's current keys (possibly written by another Settings object), overlaid
+        // with the keys set through this one.
+        auto merged = readFile(file_);
+        for (const auto& key : dirty_)
+            if (const auto* v = values_.getVarPointer(key))
+                merged.set(key, *v);
+        values_ = std::move(merged);
         for (const auto& nv : values_)
         {
             auto* e = root.createNewChildElement("Value");
             e->setAttribute("key", nv.name.toString());
             e->setAttribute("json", juce::JSON::toString(nv.value, true));
         }
+        // Written under the lock so two saves through this object cannot interleave; on failure the
+        // keys stay dirty and the next save tries again.
+        if (file_.getParentDirectory().createDirectory().wasOk() && root.writeTo(file_))
+            dirty_.clear();
     }
-    if (file_.getParentDirectory().createDirectory().wasOk())
-        (void) root.writeTo(file_);
 }
 } // namespace racso

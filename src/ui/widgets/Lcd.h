@@ -17,6 +17,11 @@ public:
     void showPatch(const juce::String& name, int index, const juce::String& detail = {});
     void showValue(const juce::String& name, const juce::String& value);
     void revertNow(); // back to the patch display (the timer calls this)
+    // A persistent message (e.g. "LEARNING…" while MIDI learn is armed) shown over everything else
+    // until clearBanner().
+    void setBanner(const juce::String& line1, const juce::String& line2);
+    void clearBanner();
+    bool isShowingBanner() const noexcept { return banner_; }
 
     bool isShowingValue() const noexcept { return showingValue_; }
     juce::String line(int row) const; // the text currently displayed on row 0 or 1
@@ -31,8 +36,8 @@ public:
 private:
     void timerCallback() override;
 
-    juce::String patchLine1_, patchLine2_, valueName_, valueText_;
-    bool showingValue_ = false;
+    juce::String patchLine1_, patchLine2_, valueName_, valueText_, bannerLine1_, bannerLine2_;
+    bool showingValue_ = false, banner_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Lcd)
 };

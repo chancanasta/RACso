@@ -43,9 +43,25 @@ public:
     const PresetInfo& at(int index) const;
     int indexOf(const juce::String& name) const; // first match (factory before user), or -1
 
+    // Indices of the presets in `category` ("All" or empty: every category) whose name contains
+    // `search` (trimmed, case-insensitive; empty matches all), in list order.
+    std::vector<int> filter(const juce::String& category, const juce::String& search) const;
+
+    // Name rules for user presets (names are file names, compared case-insensitively as on Windows):
+    // never empty, never a Windows reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, also
+    // with an extension), never a factory preset's name. nameError() returns the reason a name
+    // cannot be used (empty: it can). For a rename (renamingIndex >= 0) a clash with another user
+    // preset is an error too; for a save it means "overwrite that preset" (the UI asks first).
+    juce::String nameError(const juce::String& name, int renamingIndex = -1) const;
+    static bool isReservedName(const juce::String& name);
+    int findUser(const juce::String& name) const; // user preset with this name (case-insensitive), or -1
+
     bool load(int index);
-    bool saveUser(const juce::String& name, const juce::String& category); // overwrites same name
-    bool renameUser(int index, const juce::String& newName);
+    // Writes the current sound as a user preset. A name that differs from an existing user preset's
+    // only in case overwrites that preset and keeps its name. False (see lastError()) when the
+    // name is not allowed (nameError) or the file cannot be written.
+    bool saveUser(const juce::String& name, const juce::String& category);
+    bool renameUser(int index, const juce::String& newName); // false: not allowed (lastError()) / failed
     bool deleteUser(int index);
     juce::File userFolder() const { return userFolder_; }
 
@@ -62,6 +78,7 @@ public:
     std::optional<Patch> read(int index, juce::String& warning) const;
 
     juce::String lastWarning() const;
+    juce::String lastError() const; // why the last saveUser / renameUser failed
 
 private:
     static juce::String legalName(const juce::String& name);
@@ -73,6 +90,6 @@ private:
     mutable juce::CriticalSection lock_;
     std::vector<PresetInfo> presets_;
     int current_ = -1;
-    juce::String currentName_, currentCategory_, lastWarning_;
+    juce::String currentName_, currentCategory_, lastWarning_, lastError_;
 };
 } // namespace racso

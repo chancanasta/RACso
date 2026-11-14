@@ -5,15 +5,33 @@
 namespace racso
 {
 
-RacsoProcessor::RacsoProcessor(juce::File userPresetFolderOverride)
+namespace
+{
+juce::File settingsFileFor(const juce::File& presetOverride, const juce::File& settingsOverride)
+{
+    if (settingsOverride != juce::File())
+        return settingsOverride;
+    return presetOverride != juce::File() ? presetOverride.getChildFile("settings.xml") : juce::File();
+}
+} // namespace
+
+RacsoProcessor::RacsoProcessor(juce::File userPresetFolderOverride, juce::File settingsFileOverride)
     : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "RACso", createLayout()),
       snapshot_(apvts),
       presets_([this](const Patch& p) { applyPatch(p); },
                [this](const juce::String& name, const juce::String& category) { return capturePatch(name, category); },
-               userPresetFolderOverride)
+               userPresetFolderOverride),
+      settings_(settingsFileFor(userPresetFolderOverride, settingsFileOverride)),
+      midiLearn_(*this)
 {
     presets_.scan();
+    midiLearn_.fromTree(juce::ValueTree::fromXml(settings_.get("midiLearn", juce::String()).toString()));
+    midiLearn_.onMappingsChanged = [this]
+    {
+        settings_.set("midiLearn", midiLearn_.toTree().toXmlString());
+        settings_.save();
+    };
     keyboardState_.addListener(this);
     merged_.ensureSize(8192);
     if (juce::MessageManager::getInstanceWithoutCreating() != nullptr) // none in some headless tests
@@ -133,7 +151,10 @@ void RacsoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     }
 
     // Program changes are loaded on the message thread, never here: just a lock-free atomic store
-    // that the message-thread timer picks up (the last one in the block wins).
+    // that the message-thread timer picks up (the last one in the block wins). Every CC goes to MIDI
+    // learn first; one it consumes (mapped, or captured by an armed learn) never reaches the engine.
+    bool learnConsumed = false;
+    int capturedCC = -1; // (channel - 1) << 7 | cc of a CC captured by an armed learn in this block
     for (const auto meta : midi)
     {
         if (meta.numBytes < 2)
@@ -147,10 +168,22 @@ void RacsoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             hostBend_.store(static_cast<float>(v) / (v >= 0 ? 8191.0f : 8192.0f), std::memory_order_relaxed);
             hostWheelSerial_.fetch_add(1, std::memory_order_release);
         }
-        else if (type == 0xB0 && meta.numBytes >= 3 && meta.data[1] == 1)
+        else if (type == 0xB0 && meta.numBytes >= 3)
         {
-            hostModWheel_.store(static_cast<float>(meta.data[2] & 0x7F) / 127.0f, std::memory_order_relaxed);
-            hostWheelSerial_.fetch_add(1, std::memory_order_release);
+            const int channel = (meta.data[0] & 0x0F) + 1, cc = meta.data[1] & 0x7F, value = meta.data[2] & 0x7F;
+            if (const bool armed = midiLearn_.isArmed(); armed || midiLearn_.isMapped(channel, cc))
+            {
+                if (armed)
+                    capturedCC = (channel - 1) << 7 | cc;
+                midiLearn_.handleCC(channel, cc, value);
+                learnConsumed = true;
+                continue;
+            }
+            if (cc == 1)
+            {
+                hostModWheel_.store(static_cast<float>(value) / 127.0f, std::memory_order_relaxed);
+                hostWheelSerial_.fetch_add(1, std::memory_order_release);
+            }
         }
     }
 
@@ -164,7 +197,7 @@ void RacsoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     juce::MidiBuffer* toEngine = &midi;
     const int bend = uiBend_.load(std::memory_order_relaxed);
     const int modWheel = uiModWheel_.load(std::memory_order_relaxed);
-    if (releaseUiNotes_ || uiMidi_.numReady() > 0 || bend != sentBend_ || modWheel != sentModWheel_)
+    if (learnConsumed || releaseUiNotes_ || uiMidi_.numReady() > 0 || bend != sentBend_ || modWheel != sentModWheel_)
     {
         merged_.clear();
         if (releaseUiNotes_) // note-offs for UI notes whose release may have been discarded
@@ -196,7 +229,24 @@ void RacsoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             merged_.addEvent(msg, 3, 0);
             sentModWheel_ = modWheel;
         }
-        merged_.addEvents(midi, 0, -1, 0);
+        if (!learnConsumed)
+        {
+            merged_.addEvents(midi, 0, -1, 0);
+        }
+        else
+        {
+            // Host MIDI minus the CCs MIDI learn consumed. A CC is consumed when it is mapped or was
+            // captured by a learn in this block; a mapping installed by the message thread between
+            // the two passes can at worst drop that one CC from the engine.
+            for (const auto meta : midi)
+            {
+                if (meta.numBytes >= 3 && (meta.data[0] & 0xF0) == 0xB0
+                    && (capturedCC == ((meta.data[0] & 0x0F) << 7 | (meta.data[1] & 0x7F))
+                        || midiLearn_.isMapped((meta.data[0] & 0x0F) + 1, meta.data[1] & 0x7F)))
+                    continue;
+                merged_.addEvent(meta.data, meta.numBytes, meta.samplePosition);
+            }
+        }
         toEngine = &merged_;
     }
 
@@ -337,9 +387,12 @@ void RacsoProcessor::runHarmonicBuilds()
     }
 }
 
+void RacsoProcessor::dispatchPendingMidiLearn() { midiLearn_.dispatchPending(); }
+
 void RacsoProcessor::timerCallback()
 {
     dispatchPendingProgramChange();
+    dispatchPendingMidiLearn();
     // Frees wave sets the audio thread can no longer reach, whether superseded by patch loads or by
     // harmonic edits (the one GC driver).
     engine_.waveBank().collectGarbage();

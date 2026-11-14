@@ -21,6 +21,11 @@ public:
 
     juce::Font getPopupMenuFont() override;
 
+    juce::Font getComboBoxFont(juce::ComboBox&) override;
+    void drawComboBox(juce::Graphics&, int width, int height, bool isButtonDown, int buttonX, int buttonY, int buttonW,
+                      int buttonH, juce::ComboBox&) override;
+    void positionComboBoxText(juce::ComboBox&, juce::Label&) override;
+
     // Shared drawing helpers (also used by the editor for the panel chrome).
     // ruleRight: where the hairline after the title ends (< 0: the frame's right inset).
     static void drawSectionFrame(juce::Graphics&, juce::Rectangle<float> bounds, const juce::String& title,

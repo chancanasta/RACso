@@ -2,9 +2,15 @@
 
 #include "dsp/Params.h"
 #include "plugin/PluginProcessor.h"
+#include "ui/ModRings.h"
 #include "ui/PanelLayout.h"
 #include "ui/Theme.h"
 #include "ui/popovers/HarmonicEditor.h"
+#include "ui/popovers/MacroPanel.h"
+#include "ui/popovers/ModMatrixPanel.h"
+#include "ui/popovers/PatchBrowser.h"
+#include "ui/popovers/PresetDialogs.h"
+#include "ui/widgets/Knob.h"
 #include "ui/sections/ArpSection.h"
 #include "ui/sections/EnvSection.h"
 #include "ui/sections/FilterSection.h"
@@ -93,23 +99,21 @@ public:
 };
 
 // ---------------------------------------------------------------------------------------------
-// Dims the panel behind an overlay card and hosts it centred; a click on the dimmed area closes.
+// Dims the panel behind an overlay card and hosts it centred (at the card's own size); a click on
+// the dimmed area closes.
 class RacsoEditor::Scrim final : public juce::Component
 {
 public:
-    Scrim(std::unique_ptr<HarmonicEditor> card, std::function<void()> onDismiss)
+    Scrim(std::unique_ptr<juce::Component> card, std::function<void()> onDismiss)
         : card_(std::move(card)), onDismiss_(std::move(onDismiss))
     {
         setInterceptsMouseClicks(true, true);
         addAndMakeVisible(*card_);
     }
 
-    HarmonicEditor& card() noexcept { return *card_; }
+    juce::Component& card() noexcept { return *card_; }
 
-    void resized() override
-    {
-        card_->setBounds(juce::Rectangle<int>(HarmonicEditor::kPrefW, HarmonicEditor::kPrefH).withCentre(getLocalBounds().getCentre()));
-    }
+    void resized() override { card_->setBounds(card_->getBounds().withCentre(getLocalBounds().getCentre())); }
 
     void paint(juce::Graphics& g) override
     {
@@ -130,7 +134,7 @@ public:
     }
 
 private:
-    std::unique_ptr<HarmonicEditor> card_;
+    std::unique_ptr<juce::Component> card_;
     std::function<void()> onDismiss_;
 };
 
@@ -151,10 +155,27 @@ RacsoEditor::RacsoEditor(RacsoProcessor& processor, juce::File settingsFileOverr
     content_->setBounds(0, 0, PanelLayout::refW, PanelLayout::refH);
     addAndMakeVisible(*content_);
 
-    // Header and hooks for the editors of later tasks.
+    dialogs_ = std::make_unique<PresetDialogs>(proc_.presets(), *this, lnf_);
+    dialogs_->onMessage = [this](const juce::String& title, const juce::String& text)
+    {
+        if (content_ != nullptr)
+            content_->header.lcd().showValue(title, text);
+    };
+    dialogs_->onPresetsChanged = [this]
+    {
+        if (content_ != nullptr)
+            content_->header.refreshPatch(true);
+        if (auto* browser = patchBrowser())
+            browser->refresh();
+    };
+
+    // Header and overlay hooks.
     auto& panel = *content_;
     panel.header.onMenu = [this] { showMainMenu(); };
     panel.header.onSave = [this] { savePreset(); };
+    onLcdClicked = [this] { openPatchBrowser(); };
+    onModMatrixClicked = [this] { openModMatrix(); };
+    onMacroPanelClicked = [this] { openMacroPanel(); };
     panel.header.onLcdClicked = [this]
     {
         if (onLcdClicked)
@@ -177,6 +198,14 @@ RacsoEditor::RacsoEditor(RacsoProcessor& processor, juce::File settingsFileOverr
     panel.macros.onTitleClicked = macroClicked;
     panel.macros.onSummaryClicked = macroClicked;
 
+    // Knob context menus (MIDI learn, reset, copy / paste) and modulation rings.
+    for (const auto& [id, control] : controlsById_)
+        if (auto* knob = dynamic_cast<Knob*>(control))
+            knob->onContextMenu = [this, paramId = id, knob] { showKnobMenu(paramId, *knob); };
+    modRings_ = std::make_unique<ModRings>(proc_.apvts, controlsById_);
+    tooltips_ = std::make_unique<juce::TooltipWindow>(this, 500);
+    learnPoll_.startTimerHz(10);
+
     constrainer_.setFixedAspectRatio(static_cast<double>(PanelLayout::refW) / PanelLayout::refH);
     constrainer_.setSizeLimits(kMinW, kMinH, kMaxW, kMaxH);
     setConstrainer(&constrainer_);
@@ -194,8 +223,11 @@ RacsoEditor::~RacsoEditor()
     if (isTimerRunning()) // a drag-resize is waiting for its debounced save
         saveScale(pendingScale_);
     stopTimer();
-    saveDialog_.reset();
-    harmonicOverlay_.reset();
+    learnPoll_.stopTimer();
+    overlay_.reset(); // the preset browser refers to dialogs_
+    dialogs_.reset();
+    modRings_.reset();
+    tooltips_.reset();
     setConstrainer(nullptr); // the constrainer is a member: detach it before members die
     content_.reset();
     setLookAndFeel(nullptr);
@@ -205,26 +237,166 @@ HeaderBar& RacsoEditor::header() noexcept { return content_->header; }
 KeyboardStrip& RacsoEditor::keyboard() noexcept { return content_->keyboard; }
 juce::Component& RacsoEditor::panel() noexcept { return *content_; }
 
-void RacsoEditor::openHarmonicEditor(int osc)
+void RacsoEditor::showOverlay(std::unique_ptr<juce::Component> card, juce::Component& focus)
 {
-    closeHarmonicEditor();
-    auto card = std::make_unique<HarmonicEditor>(proc_, osc);
-    // The card / scrim call this from inside their own event handlers and are deleted there; JUCE
-    // buttons, mouse and key dispatch check for deletion after invoking a handler.
-    card->onClose = [this] { closeHarmonicEditor(); };
-    harmonicOverlay_ = std::make_unique<Scrim>(std::move(card), [this] { closeHarmonicEditor(); });
-    harmonicOverlay_->setBounds(content_->getLocalBounds());
-    content_->addAndMakeVisible(*harmonicOverlay_);
-    harmonicOverlay_->toFront(false);
+    closeOverlay();
+    // The card / scrim call closeOverlay from inside their own event handlers and are deleted there;
+    // JUCE buttons, mouse and key dispatch check for deletion after invoking a handler.
+    overlay_ = std::make_unique<Scrim>(std::move(card), [this] { closeOverlay(); });
+    overlay_->setBounds(content_->getLocalBounds());
+    content_->addAndMakeVisible(*overlay_);
+    overlay_->toFront(false);
     if (isShowing())
-        harmonicOverlay_->card().grabKeyboardFocus(); // Escape closes
+        focus.grabKeyboardFocus(); // Escape closes
 }
 
-void RacsoEditor::closeHarmonicEditor() { harmonicOverlay_.reset(); }
-
-HarmonicEditor* RacsoEditor::harmonicEditor() const noexcept
+template <typename T>
+T* RacsoEditor::overlayAs() const noexcept
 {
-    return harmonicOverlay_ != nullptr ? &harmonicOverlay_->card() : nullptr;
+    return overlay_ != nullptr ? dynamic_cast<T*>(&overlay_->card()) : nullptr;
+}
+
+void RacsoEditor::openHarmonicEditor(int osc)
+{
+    auto card = std::make_unique<HarmonicEditor>(proc_, osc);
+    card->setSize(HarmonicEditor::kPrefW, HarmonicEditor::kPrefH);
+    card->onClose = [this] { closeOverlay(); };
+    auto& ref = *card;
+    showOverlay(std::move(card), ref);
+}
+
+void RacsoEditor::openModMatrix()
+{
+    auto card = std::make_unique<ModMatrixPanel>(proc_.apvts);
+    card->onClose = [this] { closeOverlay(); };
+    auto& ref = *card;
+    showOverlay(std::move(card), ref);
+}
+
+void RacsoEditor::openMacroPanel()
+{
+    auto card = std::make_unique<MacroPanel>(proc_.apvts);
+    card->onClose = [this] { closeOverlay(); };
+    auto& ref = *card;
+    showOverlay(std::move(card), ref);
+}
+
+void RacsoEditor::openPatchBrowser()
+{
+    auto card = std::make_unique<PatchBrowser>(proc_.presets(), *dialogs_);
+    card->onClose = [this] { closeOverlay(); };
+    card->onPresetLoaded = [this]
+    {
+        if (content_ != nullptr)
+            content_->header.refreshPatch(true);
+    };
+    auto& ref = *card;
+    showOverlay(std::move(card), ref.searchBox());
+}
+
+void RacsoEditor::closeOverlay() { overlay_.reset(); }
+
+void RacsoEditor::closeHarmonicEditor()
+{
+    if (harmonicEditor() != nullptr)
+        closeOverlay();
+}
+
+HarmonicEditor* RacsoEditor::harmonicEditor() const noexcept { return overlayAs<HarmonicEditor>(); }
+ModMatrixPanel* RacsoEditor::modMatrixPanel() const noexcept { return overlayAs<ModMatrixPanel>(); }
+MacroPanel* RacsoEditor::macroPanel() const noexcept { return overlayAs<MacroPanel>(); }
+PatchBrowser* RacsoEditor::patchBrowser() const noexcept { return overlayAs<PatchBrowser>(); }
+
+// ---------------------------------------------------------------------------------------------
+// Knob context menu and MIDI learn feedback
+
+juce::PopupMenu RacsoEditor::createKnobMenu(const juce::String& paramId)
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(&lnf_);
+    auto& learn = proc_.midiLearn();
+    if (auto* p = proc_.apvts.getParameter(paramId))
+        menu.addSectionHeader(p->getName(64));
+    if (learn.armedParam() == paramId)
+        menu.addItem(static_cast<int>(KnobMenu::CancelLearn), "Cancel MIDI Learn");
+    else
+        menu.addItem(static_cast<int>(KnobMenu::Learn), "Learn MIDI CC");
+    if (const auto m = learn.mappingFor(paramId))
+        menu.addItem(static_cast<int>(KnobMenu::ClearCC), "Clear MIDI CC (CC" + juce::String(m->cc) + ")");
+    menu.addSeparator();
+    menu.addItem(static_cast<int>(KnobMenu::Reset), "Reset to default");
+    menu.addItem(static_cast<int>(KnobMenu::Copy), "Copy value");
+    menu.addItem(static_cast<int>(KnobMenu::Paste), "Paste value", valueClipboard_.has_value());
+    return menu;
+}
+
+void RacsoEditor::showKnobMenu(const juce::String& paramId, juce::Component& knob)
+{
+    createKnobMenu(paramId).showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&knob),
+                                          [safe = juce::Component::SafePointer<RacsoEditor>(this), paramId](int result)
+                                          {
+                                              if (safe != nullptr && result > 0)
+                                                  safe->knobMenuAction(paramId, static_cast<KnobMenu>(result));
+                                          });
+}
+
+void RacsoEditor::knobMenuAction(const juce::String& paramId, KnobMenu action)
+{
+    auto* param = proc_.apvts.getParameter(paramId);
+    if (param == nullptr)
+        return;
+    const auto setNormalised = [param](float v)
+    {
+        param->beginChangeGesture();
+        param->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, v));
+        param->endChangeGesture();
+    };
+    switch (action)
+    {
+        case KnobMenu::Learn: proc_.midiLearn().arm(paramId); break;
+        case KnobMenu::CancelLearn: proc_.midiLearn().disarm(); break;
+        case KnobMenu::ClearCC:
+            proc_.midiLearn().clear(paramId);
+            content_->header.lcd().showValue(param->getName(64), "MIDI CC cleared");
+            break;
+        case KnobMenu::Reset: setNormalised(param->getDefaultValue()); break;
+        case KnobMenu::Copy: valueClipboard_ = param->getValue(); break;
+        case KnobMenu::Paste:
+            if (valueClipboard_)
+                setNormalised(*valueClipboard_);
+            break;
+    }
+    refreshLearnState();
+}
+
+void RacsoEditor::refreshLearnState()
+{
+    auto& learn = proc_.midiLearn();
+    auto& lcd = content_->header.lcd();
+    const auto armed = learn.armedParam();
+    if (armed.isNotEmpty())
+    {
+        const auto* p = proc_.apvts.getParameter(armed);
+        lcd.setBanner(juce::String::fromUTF8("LEARNING\xe2\x80\xa6"), (p != nullptr ? p->getName(64) : armed) + ": move a controller");
+        lastArmed_ = armed;
+        learnReportTicks_ = kLearnReportTicks;
+        return;
+    }
+    lcd.clearBanner();
+    if (lastArmed_.isEmpty())
+        return;
+    // The capture happened (or the learn was cancelled): report the new mapping once the processor's
+    // timer has installed it; give up after a few polls (a cancelled learn installs nothing).
+    if (const auto m = learn.mappingFor(lastArmed_))
+    {
+        if (const auto* p = proc_.apvts.getParameter(lastArmed_))
+            lcd.showValue(p->getName(64), "CC" + juce::String(m->cc) + " (ch " + juce::String(m->channel) + ")");
+        lastArmed_.clear();
+    }
+    else if (--learnReportTicks_ <= 0)
+    {
+        lastArmed_.clear();
+    }
 }
 
 void RacsoEditor::registerControl(const juce::String& paramId, juce::Component& control)
@@ -306,47 +478,6 @@ void RacsoEditor::showMainMenu()
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&content_->header.menuButton()));
 }
 
-void RacsoEditor::savePreset()
-{
-    auto& presets = proc_.presets();
-    const int index = presets.current();
-    if (index >= 0 && index < presets.size() && !presets.at(index).factory)
-    {
-        const auto info = presets.at(index); // copy: saveUser() rescans the list
-        const bool ok = presets.saveUser(info.name, info.category);
-        content_->header.refreshPatch(true);
-        content_->header.lcd().showValue(ok ? "Saved" : "Save failed", info.name);
-        return;
-    }
-    showSaveAsDialog();
-}
-
-void RacsoEditor::showSaveAsDialog()
-{
-    auto& presets = proc_.presets();
-    const auto category = presets.currentCategory();
-    saveDialog_ = std::make_unique<juce::AlertWindow>("Save Preset", "Save the current sound as a user preset.",
-                                                      juce::MessageBoxIconType::NoIcon, this);
-    saveDialog_->setLookAndFeel(&lnf_);
-    saveDialog_->addTextEditor("name", presets.currentName().isNotEmpty() ? presets.currentName() : juce::String("New Preset"), "Name");
-    saveDialog_->addTextEditor("category", category.isNotEmpty() && category != "Factory" ? category : juce::String("User"), "Category");
-    saveDialog_->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
-    saveDialog_->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-    saveDialog_->enterModalState(true, juce::ModalCallbackFunction::create(
-                                           [safe = juce::Component::SafePointer<RacsoEditor>(this)](int result)
-                                           {
-                                               if (safe == nullptr || safe->saveDialog_ == nullptr)
-                                                   return;
-                                               const auto name = safe->saveDialog_->getTextEditorContents("name").trim();
-                                               const auto cat = safe->saveDialog_->getTextEditorContents("category").trim();
-                                               safe->saveDialog_.reset();
-                                               if (result != 1 || name.isEmpty())
-                                                   return;
-                                               const bool ok = safe->proc_.presets().saveUser(name, cat.isNotEmpty() ? cat : "User");
-                                               safe->content_->header.refreshPatch(true);
-                                               safe->content_->header.lcd().showValue(ok ? "Saved" : "Save failed", name);
-                                           }),
-                                 false);
-}
+void RacsoEditor::savePreset() { dialogs_->saveCurrent(); }
 
 } // namespace racso

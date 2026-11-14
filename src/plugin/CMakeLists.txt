@@ -26,6 +26,8 @@ file(CONFIGURE OUTPUT "${RACSO_GENERATED_DIR}/RacsoFactoryPresetList.h"
 # RACso's own sources (JUCE headers come from racso_juce via racso_dsp), so it can be linked by
 # the plugin and by racso_tests (headless RacsoProcessor) without compiling JUCE modules again.
 add_library(racso_plugin_core STATIC
+    MidiLearn.cpp
+    MidiLearn.h
     Patch.cpp
     Patch.h
     PluginProcessor.cpp

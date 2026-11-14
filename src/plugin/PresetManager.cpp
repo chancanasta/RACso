@@ -145,11 +145,79 @@ bool PresetManager::load(int index)
     return true;
 }
 
-bool PresetManager::saveUser(const juce::String& name, const juce::String& category)
+std::vector<int> PresetManager::filter(const juce::String& category, const juce::String& search) const
+{
+    const auto needle = search.trim();
+    const bool anyCategory = category.isEmpty() || category == "All";
+    std::vector<int> out;
+    const juce::ScopedLock sl(lock_);
+    for (size_t i = 0; i < presets_.size(); ++i)
+    {
+        const auto& p = presets_[i];
+        if ((anyCategory || p.category == category) && (needle.isEmpty() || p.name.containsIgnoreCase(needle)))
+            out.push_back(static_cast<int>(i));
+    }
+    return out;
+}
+
+bool PresetManager::isReservedName(const juce::String& name)
+{
+    // Windows treats these device names as reserved with or without an extension ("CON.txt").
+    const auto base = name.trim().upToFirstOccurrenceOf(".", false, false).trim().toUpperCase();
+    if (base == "CON" || base == "PRN" || base == "AUX" || base == "NUL")
+        return true;
+    return base.length() == 4 && (base.startsWith("COM") || base.startsWith("LPT")) && base[3] >= '1' && base[3] <= '9';
+}
+
+int PresetManager::findUser(const juce::String& name) const
+{
+    const auto n = name.trim();
+    const juce::ScopedLock sl(lock_);
+    for (size_t i = 0; i < presets_.size(); ++i)
+        if (!presets_[i].factory && presets_[i].name.equalsIgnoreCase(n))
+            return static_cast<int>(i);
+    return -1;
+}
+
+juce::String PresetManager::nameError(const juce::String& name, int renamingIndex) const
 {
     const auto n = legalName(name);
     if (n.isEmpty())
+        return "Please enter a name.";
+    if (isReservedName(n))
+        return "\"" + n + "\" is reserved by Windows. Please choose another name.";
+    const juce::ScopedLock sl(lock_);
+    for (size_t i = 0; i < presets_.size(); ++i)
+    {
+        const auto& p = presets_[i];
+        if (!p.name.equalsIgnoreCase(n))
+            continue;
+        if (p.factory)
+            return "\"" + p.name + "\" is a factory preset. Please choose another name.";
+        if (renamingIndex >= 0 && static_cast<int>(i) != renamingIndex)
+            return "A preset named \"" + p.name + "\" already exists.";
+    }
+    return {};
+}
+
+bool PresetManager::saveUser(const juce::String& name, const juce::String& category)
+{
+    auto n = legalName(name);
+    if (const auto error = nameError(n); error.isNotEmpty())
+    {
+        const juce::ScopedLock sl(lock_);
+        lastError_ = error;
         return false;
+    }
+    if (const int existing = findUser(n); existing >= 0) // case-only difference: the same preset
+    {
+        const juce::ScopedLock sl(lock_);
+        n = presets_[static_cast<size_t>(existing)].name;
+    }
+    {
+        const juce::ScopedLock sl(lock_);
+        lastError_ = "The preset could not be written.";
+    }
     if (!userFolder_.isDirectory() && !userFolder_.createDirectory().wasOk())
         return false;
 
@@ -160,6 +228,7 @@ bool PresetManager::saveUser(const juce::String& name, const juce::String& categ
 
     scan();
     const juce::ScopedLock sl(lock_);
+    lastError_.clear();
     currentName_ = n;
     selectLocked(n);
     return true;
@@ -175,13 +244,18 @@ bool PresetManager::renameUser(int index, const juce::String& newName)
         info = presets_[static_cast<size_t>(index)];
     }
     const auto n = legalName(newName);
-    if (n.isEmpty())
-        return false;
     if (n == info.name)
         return true;
-    const int clash = indexOf(n);
-    if (clash >= 0 && clash != index)
+    if (const auto error = nameError(n, index); error.isNotEmpty())
+    {
+        const juce::ScopedLock sl(lock_);
+        lastError_ = error;
         return false;
+    }
+    {
+        const juce::ScopedLock sl(lock_);
+        lastError_ = "The preset could not be renamed.";
+    }
 
     const auto target = userFolder_.getChildFile(n + kExtension);
     if (target.exists() && target != info.file) // (File == is case-insensitive on Windows)
@@ -205,6 +279,7 @@ bool PresetManager::renameUser(int index, const juce::String& newName)
 
     {
         const juce::ScopedLock sl(lock_);
+        lastError_.clear();
         if (currentName_ == info.name)
             currentName_ = n;
     }
@@ -243,6 +318,12 @@ juce::String PresetManager::currentCategory() const
 {
     const juce::ScopedLock sl(lock_);
     return currentCategory_;
+}
+
+juce::String PresetManager::lastError() const
+{
+    const juce::ScopedLock sl(lock_);
+    return lastError_;
 }
 
 juce::String PresetManager::lastWarning() const

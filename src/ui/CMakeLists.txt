@@ -60,8 +60,22 @@ add_library(racso_ui STATIC
     sections/MasterSection.h
     sections/KeyboardStrip.cpp
     sections/KeyboardStrip.h
+    ModRings.cpp
+    ModRings.h
     popovers/HarmonicEditor.cpp
     popovers/HarmonicEditor.h
+    popovers/OverlayCard.cpp
+    popovers/OverlayCard.h
+    popovers/ModControls.cpp
+    popovers/ModControls.h
+    popovers/ModMatrixPanel.cpp
+    popovers/ModMatrixPanel.h
+    popovers/MacroPanel.cpp
+    popovers/MacroPanel.h
+    popovers/PresetDialogs.cpp
+    popovers/PresetDialogs.h
+    popovers/PatchBrowser.cpp
+    popovers/PatchBrowser.h
     "${PROJECT_SOURCE_DIR}/src/plugin/PluginEditor.cpp"
     "${PROJECT_SOURCE_DIR}/src/plugin/PluginEditor.h")
 

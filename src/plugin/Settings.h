@@ -9,6 +9,9 @@ namespace racso
 // Values are stored as JSON so their type (int / double / bool / string / array / object)
 // survives a save and reload. A missing or malformed file yields an empty store.
 // Thread-safe (internal lock); never use from the audio thread (file I/O).
+// Several Settings objects may share the file (the processor's and the editor's, other plugin
+// instances): save() re-reads the file and writes back only the keys set through this object, so
+// one never drops another's keys (the last save of a key wins).
 class Settings
 {
 public:
@@ -24,8 +27,11 @@ public:
     juce::File location() const { return file_; }
 
 private:
+    static juce::NamedValueSet readFile(const juce::File&);
+
     juce::File file_;
     mutable juce::CriticalSection lock_;
     juce::NamedValueSet values_;
+    juce::StringArray dirty_; // keys set since the last save
 };
 } // namespace racso

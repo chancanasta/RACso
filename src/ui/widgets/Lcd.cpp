@@ -40,6 +40,24 @@ void Lcd::revertNow()
 
 void Lcd::timerCallback() { revertNow(); }
 
+void Lcd::setBanner(const juce::String& line1, const juce::String& line2)
+{
+    if (banner_ && line1 == bannerLine1_ && line2 == bannerLine2_)
+        return;
+    bannerLine1_ = line1;
+    bannerLine2_ = line2;
+    banner_ = true;
+    repaint();
+}
+
+void Lcd::clearBanner()
+{
+    if (!banner_)
+        return;
+    banner_ = false;
+    repaint();
+}
+
 void Lcd::mouseUp(const juce::MouseEvent& e)
 {
     if (onClick && !e.mods.isPopupMenu() && getLocalBounds().contains(e.getPosition()))
@@ -48,6 +66,8 @@ void Lcd::mouseUp(const juce::MouseEvent& e)
 
 juce::String Lcd::line(int row) const
 {
+    if (banner_)
+        return row == 0 ? bannerLine1_ : bannerLine2_;
     if (showingValue_)
         return row == 0 ? valueName_ : valueText_;
     return row == 0 ? patchLine1_ : patchLine2_;
@@ -85,7 +105,7 @@ void Lcd::paint(juce::Graphics& g)
     g.setFont(theme::mono(rowH * 0.92f));
     g.setColour(theme::lcdText);
     g.drawText(line(0), row0, juce::Justification::centredLeft, true);
-    g.setColour(showingValue_ ? theme::lcdText : theme::lcdText.withAlpha(0.6f));
+    g.setColour(showingValue_ || banner_ ? theme::lcdText : theme::lcdText.withAlpha(0.6f));
     g.drawText(line(1), row1, juce::Justification::centredLeft, true);
 }
 } // namespace racso

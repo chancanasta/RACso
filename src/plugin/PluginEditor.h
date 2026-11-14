@@ -3,6 +3,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -17,6 +18,11 @@ class RacsoProcessor;
 class HarmonicEditor;
 class HeaderBar;
 class KeyboardStrip;
+class MacroPanel;
+class ModMatrixPanel;
+class ModRings;
+class PatchBrowser;
+class PresetDialogs;
 
 // The RACso panel. Everything is laid out once at PanelLayout::refW x refH inside `content_`,
 // which is scaled as a whole with an AffineTransform, so text and vector chrome stay crisp at any
@@ -24,7 +30,14 @@ class KeyboardStrip;
 // drag-resize is remembered too (Settings "uiScale", saved 500 ms after the last resize).
 //
 // Every parameter control is registered in controlsById() (parameter ID -> component), except the
-// mod-matrix slots and macro assignments, which Task 16's popovers edit.
+// mod-matrix slots and macro assignments, which the overlay panels edit.
+//
+// Overlays (Tasks 15-16): the harmonic editor, the mod matrix panel (MOD MATRIX section), the macro
+// panel (MACROS title / summaries) and the preset browser (LCD) open as a card inside the scaled panel
+// over a dimming scrim; a click on the scrim, CLOSE or Escape closes it, and opening one replaces any
+// other. Every knob has a context menu (MIDI learn / clear, reset, copy / paste value); the LCD shows
+// "LEARNING…" while a MIDI learn is armed. Knob modulation rings follow the matrix and macros
+// (ModRings).
 class RacsoEditor final : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -44,17 +57,34 @@ public:
     const std::map<juce::String, juce::Component*>& controlsById() const noexcept { return controlsById_; }
     int duplicateRegistrations() const noexcept { return duplicateRegistrations_; }
 
-    // Hooks for the editors of later tasks (no-ops while unset).
-    std::function<void()> onLcdClicked;          // Task 16: preset browser
-    std::function<void()> onModMatrixClicked;    // Task 16: mod matrix editor
-    std::function<void()> onMacroPanelClicked;   // Task 16: macro assignment panel
+    // What the LCD / MOD MATRIX / MACROS clicks do (set by the constructor to open the preset browser,
+    // the mod matrix panel and the macro panel; replaceable).
+    std::function<void()> onLcdClicked;
+    std::function<void()> onModMatrixClicked;
+    std::function<void()> onMacroPanelClicked;
 
-    // Harmonic editor overlay (Task 15): clicking an oscillator's wave display opens it for that
-    // oscillator, inside the scaled panel over a dimming scrim (a click on the scrim, CLOSE or
-    // Escape closes it). Opening it for the other oscillator replaces the open one.
-    void openHarmonicEditor(int osc);
-    void closeHarmonicEditor();
-    HarmonicEditor* harmonicEditor() const noexcept; // nullptr while closed
+    // Overlays (one at a time; each open* replaces whatever is open). The accessors return nullptr
+    // unless that overlay is the open one.
+    void openHarmonicEditor(int osc); // clicking an oscillator's wave display
+    void openModMatrix();
+    void openMacroPanel();
+    void openPatchBrowser();
+    void closeOverlay();
+    void closeHarmonicEditor(); // closes the overlay if it is the harmonic editor
+    HarmonicEditor* harmonicEditor() const noexcept;
+    ModMatrixPanel* modMatrixPanel() const noexcept;
+    MacroPanel* macroPanel() const noexcept;
+    PatchBrowser* patchBrowser() const noexcept;
+
+    // Knob context menu.
+    enum class KnobMenu { Learn = 1, CancelLearn, ClearCC, Reset, Copy, Paste };
+    juce::PopupMenu createKnobMenu(const juce::String& paramId);
+    void knobMenuAction(const juce::String& paramId, KnobMenu);
+    // Shows / clears "LEARNING…" on the LCD and reports a finished learn (a 10 Hz timer calls this).
+    void refreshLearnState();
+
+    ModRings& modRings() noexcept { return *modRings_; }
+    PresetDialogs& presetDialogs() noexcept { return *dialogs_; }
 
     HeaderBar& header() noexcept;
     KeyboardStrip& keyboard() noexcept;
@@ -72,7 +102,10 @@ private:
     class Scrim;
 
     void showMainMenu();
-    void showSaveAsDialog();
+    void showOverlay(std::unique_ptr<juce::Component> card, juce::Component& focus);
+    template <typename T>
+    T* overlayAs() const noexcept;
+    void showKnobMenu(const juce::String& paramId, juce::Component& knob);
     void timerCallback() override; // debounced uiScale save
     void saveScale(float scale);
 
@@ -83,8 +116,15 @@ private:
     std::map<juce::String, juce::Component*> controlsById_;
     int duplicateRegistrations_ = 0;
     std::unique_ptr<Panel> content_;
-    std::unique_ptr<juce::AlertWindow> saveDialog_;
-    std::unique_ptr<Scrim> harmonicOverlay_; // scrim + HarmonicEditor, child of content_
+    std::unique_ptr<PresetDialogs> dialogs_;
+    std::unique_ptr<Scrim> overlay_; // scrim + card, child of content_
+    std::unique_ptr<ModRings> modRings_;
+    std::unique_ptr<juce::TooltipWindow> tooltips_;
+    juce::TimedCallback learnPoll_ { [this] { refreshLearnState(); } };
+    juce::String lastArmed_;   // the armed parameter, kept until its new mapping is reported
+    int learnReportTicks_ = 0; // polls left to wait for that mapping
+    static constexpr int kLearnReportTicks = 5;
+    static inline std::optional<float> valueClipboard_; // "Copy value": a normalised value (message thread)
     float contentScale_ = 1.0f;
     float savedScale_ = 1.0f;   // the scale last written to (or read from) Settings
     float pendingScale_ = 1.0f; // the scale the debounce timer will write
