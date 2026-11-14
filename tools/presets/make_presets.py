@@ -396,7 +396,7 @@ BANK = [
       {"fenv.toPitch": 1.5}, amp(0.001, 0.9, 0.0, 0.7), FX_OFF, reverb(0.3, 2.5),
       mods(("vel", "o2shape", 0.3), ("vel", "mix", -0.2)), std_macros(motion=(("o2shape", 0.6),)),
       waves={4: "metal", 5: "glass"}),
-    P("Brass Ribbon", "Keys", "Poly brass: saws with a swelling filter envelope, a touch of glide spread and chorus.",
+    P("Brass Ribbon", "Keys", "Poly brass: saws with a swelling filter envelope, slight per-note random detune and chorus.",
       voice(POLY, poly=12), osc(SAW, SAW, fine2=6.0), mix(0.5),
       flt(LP24, 550.0, 0.15, env=0.55, key=0.6), fenv(0.07, 0.7, 0.45, 0.3),
       amp(0.03, 0.5, 0.85, 0.3), FX_OFF, chorus(0.25), reverb(0.15, 2.0),
