@@ -1,5 +1,9 @@
 add_library(racso_dsp STATIC
+    Arpeggiator.cpp
     Arpeggiator.h
+    ChordMemory.cpp
+    ChordMemory.h
+    HostTransport.h
     fx/FxParams.h
     Limiter.h
     ModMatrix.cpp

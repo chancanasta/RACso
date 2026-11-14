@@ -1,10 +1,15 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+#include "dsp/Arpeggiator.h"
+#include "dsp/ChordMemory.h"
+#include "dsp/HostTransport.h"
 #include "dsp/Lfo.h"
 #include "dsp/Limiter.h"
 #include "dsp/ModMatrix.h"
@@ -16,13 +21,6 @@ namespace racso
 class VoiceManager;
 class WaveBank;
 
-struct HostTransport
-{
-    bool playing = false;
-    double bpm = 120.0;
-    double ppqPosition = 0.0;
-};
-
 // The synth engine: MIDI -> voice manager -> output gain -> safety limiter.
 //
 // process() splits the block into sub-blocks of at most kSubBlock samples, also split at every
@@ -32,8 +30,16 @@ struct HostTransport
 // global mod sources and renders the voices. Choice / int / bool parameters apply immediately.
 // The output gain (out.volume) is smoothed per sample, then the safety limiter runs.
 //
-// Arp / chord / FX hooks are no-ops until Tasks 10-11. The globally computed FX mod offsets are
-// available through globalMod().
+// MIDI note routing: key -> master-octave transpose -> chord expansion (chord.on and a stored
+// chord; while the chord memory is learning, notes pass through unexpanded and are captured) ->
+// arpeggiator (arp.on) -> voice manager. A per-key record remembers the notes each key-down
+// produced, and per-note reference counts make shared chord notes safe, so a key-up releases
+// exactly what its key-down started. The arp emits sample-offset events that are applied inside
+// the sub-block. While the arp is on, the sustain pedal acts as an arp hold instead of reaching
+// the voices. Toggling the arp hands held keys over without stuck or lost notes.
+//
+// The FX hook is a no-op until Task 11. The globally computed FX mod offsets are available
+// through globalMod().
 //
 // Threading: the constructor allocates (wave bank, 64-voice manager on the heap); prepare() may
 // be called again at any time from the message thread (not concurrently with process()) and
@@ -55,6 +61,8 @@ public:
     WaveBank& waveBank() noexcept { return *bank_; }
     const VoiceManager& voices() const noexcept { return *vm_; }
     const GlobalModOffsets& globalMod() const noexcept { return globalMod_; }
+    ChordMemory& chordMemory() noexcept { return chord_; }
+    const ChordMemory& chordMemory() const noexcept { return chord_; }
 
 private:
     using Linear = juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>;
@@ -75,6 +83,24 @@ private:
     void resetSmoothers() noexcept;
     void renderRange(float* L, float* R, int from, int to, const ParamSnapshot& s) noexcept;
 
+    // Note routing (see the class comment).
+    static constexpr int kMaxChord = 8;
+    struct KeyRec
+    {
+        uint8_t n = 0; // 0: key is up
+        std::array<uint8_t, kMaxChord> notes{};
+    };
+    void pressKey(int key, float vel) noexcept;
+    void releaseKey(int key) noexcept;
+    void clearKeys() noexcept;
+    void refNote(int note, float vel) noexcept;
+    void unrefNote(int note) noexcept;
+    void routeOn(int note, float vel) noexcept;
+    void routeOff(int note) noexcept;
+    void setPedal(bool down) noexcept;
+    void setArpActive(bool on) noexcept;
+    void applyArpEvent(const ArpEvent& e) noexcept;
+
     std::unique_ptr<WaveBank> bank_;
     std::unique_ptr<VoiceManager> vm_;
     ModMatrix matrix_;
@@ -92,11 +118,25 @@ private:
 
     // MIDI state.
     float wheel_ = 0.0f, aftertouch_ = 0.0f, expression_ = 0.0f, bend_ = 0.0f; // bend -1..1
-    std::array<int8_t, 128> keyMap_{}; // incoming key -> note sent to the voice manager (-1: none)
+    std::array<KeyRec, 128> keys_{};     // incoming key -> notes its key-down produced
+    std::array<uint8_t, 128> noteRef_{}; // note -> number of keys currently holding it
+    std::array<float, 128> noteVel_{};
     int keysDown_ = 0;
+    bool pedalDown_ = false;
+    bool chordOn_ = false;
     int masterOctave_ = 0;
     bool lfoRetrig_[2] = { false, false };
     bool lfoPoly_[2] = { true, true };
+
+    // Arpeggiator / chord memory.
+    Arpeggiator arp_;
+    ChordMemory chord_;
+    std::vector<ArpEvent> arpOut_;
+    std::vector<int> chordTmp_;
+    bool arpActive_ = false;
+    HostTransport arpHost_;
+    int64_t arpClock_ = 0;      // running sample clock handed to the arp
+    int64_t arpBlockClock_ = 0; // arpClock_ at the start of the current block
 
     double sampleRate_ = 48000.0;
     bool prepared_ = false;

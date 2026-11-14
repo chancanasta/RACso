@@ -33,7 +33,8 @@ inline int srcIndex(ModSrc s) noexcept { return static_cast<int>(s); }
 Engine::Engine()
     : bank_(std::make_unique<WaveBank>()), vm_(std::make_unique<VoiceManager>())
 {
-    keyMap_.fill(-1);
+    arpOut_.reserve(64);
+    chordTmp_.reserve(32);
 }
 
 Engine::~Engine() = default;
@@ -51,8 +52,12 @@ void Engine::prepare(double sampleRate, int maxBlock)
     }
     limiter_.prepare(sampleRate);
     resetSmoothers();
-    keyMap_.fill(-1);
-    keysDown_ = 0;
+    arp_.prepare(sampleRate);
+    arp_.reset();
+    arpActive_ = false;
+    arpClock_ = arpBlockClock_ = 0;
+    pedalDown_ = false;
+    clearKeys();
     globalMod_ = {};
     firstBlock_ = true;
     prepared_ = true;
@@ -151,6 +156,12 @@ void Engine::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, c
     slots_ = s.slots;
     macros_ = s.macros;
 
+    chordOn_ = s.chordOn;
+    arpHost_ = { transport.playing && transport.bpm > 0.0, bpm, transport.ppqPosition };
+    arpBlockClock_ = arpClock_;
+    if (s.arp.on != arpActive_)
+        setArpActive(s.arp.on);
+
     // Sample-accurate MIDI: render up to each event, then apply it.
     int pos = 0;
     for (const auto meta : midi)
@@ -248,9 +259,32 @@ void Engine::renderSubBlock(float* outL, float* outR, int n, const ParamSnapshot
     vp_.matrix = &matrix_;
     std::copy(std::begin(globalSrc_), std::end(globalSrc_), vp_.globalSrc);
 
+    // Arpeggiator: events land at their sample offsets inside this sub-block.
+    if (arpActive_)
+    {
+        HostTransport h = arpHost_;
+        h.ppqPosition += static_cast<double>(arpClock_ - arpBlockClock_) * (h.bpm / 60.0 / sampleRate_);
+        arp_.process(n, s.arp, h, static_cast<double>(arpClock_), arpOut_);
+    }
+    else
+        arpOut_.clear();
+    arpClock_ += n;
+
     // Voices (the manager adds into the buffers).
     float l[kSubBlock] = {}, r[kSubBlock] = {};
-    vm_->render(l, r, n, vp_, globalLfoVal_);
+    int done = 0;
+    for (const ArpEvent& e : arpOut_)
+    {
+        const int at = std::clamp(e.offset, done, n);
+        if (at > done)
+        {
+            vm_->render(l + done, r + done, at - done, vp_, globalLfoVal_);
+            done = at;
+        }
+        applyArpEvent(e);
+    }
+    if (done < n)
+        vm_->render(l + done, r + done, n - done, vp_, globalLfoVal_);
 
     // Output stage: master volume (per-sample smoothed), then the safety limiter.
     for (int i = 0; i < n; ++i)
@@ -281,53 +315,20 @@ void Engine::handleMidi(const uint8_t* data, int size) noexcept
     const int d1 = size > 1 ? (data[1] & 0x7F) : 0;
     const int d2 = size > 2 ? (data[2] & 0x7F) : 0;
 
-    auto noteOff = [this](int key)
-    {
-        const int mapped = keyMap_[static_cast<size_t>(key)];
-        if (mapped < 0)
-            return;
-        keyMap_[static_cast<size_t>(key)] = -1;
-        keysDown_ = std::max(0, keysDown_ - 1);
-        vm_->noteOff(mapped);
-    };
-
-    auto clearKeys = [this]
-    {
-        keyMap_.fill(-1);
-        keysDown_ = 0;
-    };
-
     switch (status)
     {
         case 0x90:
             if (size < 3)
                 break;
             if (d2 == 0)
-            {
-                noteOff(d1);
-                break;
-            }
-            {
-                const int note = std::clamp(d1 + 12 * masterOctave_, 0, 127);
-                const int prev = keyMap_[static_cast<size_t>(d1)];
-                if (prev >= 0 && prev != note)
-                    vm_->noteOff(prev); // re-press after an octave change: release the old note
-                if (prev < 0)
-                {
-                    if (keysDown_ == 0)
-                        for (int i = 0; i < 2; ++i)
-                            if (!lfoPoly_[i])
-                                globalLfo_[i].noteOn(lfoRetrig_[i]); // first key: restart fade (and phase)
-                    ++keysDown_;
-                }
-                keyMap_[static_cast<size_t>(d1)] = static_cast<int8_t>(note);
-                vm_->noteOn(note, static_cast<float>(d2) / 127.0f);
-            }
+                releaseKey(d1);
+            else
+                pressKey(d1, static_cast<float>(d2) / 127.0f);
             break;
 
         case 0x80:
             if (size >= 2)
-                noteOff(d1);
+                releaseKey(d1);
             break;
 
         case 0xB0:
@@ -337,17 +338,19 @@ void Engine::handleMidi(const uint8_t* data, int size) noexcept
             {
                 case 1: wheel_ = static_cast<float>(d2) / 127.0f; break;
                 case 11: expression_ = static_cast<float>(d2) / 127.0f; break;
-                case 64: vm_->sustain(d2 >= 64); break;
+                case 64: setPedal(d2 >= 64); break;
                 case 120:
                     vm_->allSoundOff();
+                    arp_.allNotesOff();
                     clearKeys();
                     break;
                 case 121: // reset all controllers
                     wheel_ = aftertouch_ = expression_ = bend_ = 0.0f;
-                    vm_->sustain(false);
+                    setPedal(false);
                     break;
                 case 123:
                     vm_->allNotesOff();
+                    arp_.allNotesOff();
                     clearKeys();
                     break;
                 default: break;
@@ -368,6 +371,164 @@ void Engine::handleMidi(const uint8_t* data, int size) noexcept
             break;
 
         default: break;
+    }
+}
+
+void Engine::routeOn(int note, float vel) noexcept
+{
+    if (arpActive_)
+        arp_.noteOn(note, vel);
+    else
+        vm_->noteOn(note, vel);
+}
+
+void Engine::routeOff(int note) noexcept
+{
+    if (arpActive_)
+        arp_.noteOff(note);
+    else
+        vm_->noteOff(note);
+}
+
+void Engine::refNote(int note, float vel) noexcept
+{
+    noteVel_[static_cast<size_t>(note)] = vel;
+    if (noteRef_[static_cast<size_t>(note)]++ == 0)
+        routeOn(note, vel);
+}
+
+void Engine::unrefNote(int note) noexcept
+{
+    uint8_t& r = noteRef_[static_cast<size_t>(note)];
+    if (r > 0 && --r == 0)
+        routeOff(note);
+}
+
+void Engine::pressKey(int key, float vel) noexcept
+{
+    const int note = std::clamp(key + 12 * masterOctave_, 0, 127);
+
+    chordTmp_.clear();
+    if (chord_.isLearning())
+    {
+        chord_.noteOnDuringLearn(note); // the note still sounds as played
+        chordTmp_.push_back(note);
+    }
+    else if (chordOn_ && chord_.hasChord())
+        chord_.expand(note, chordTmp_);
+    else
+        chordTmp_.push_back(note);
+    const int count = std::min(static_cast<int>(chordTmp_.size()), kMaxChord);
+
+    KeyRec& rec = keys_[static_cast<size_t>(key)];
+    if (rec.n == 0)
+    {
+        if (keysDown_ == 0)
+            for (int i = 0; i < 2; ++i)
+                if (!lfoPoly_[i])
+                    globalLfo_[i].noteOn(lfoRetrig_[i]); // first key: restart fade (and phase)
+        ++keysDown_;
+    }
+
+    auto contains = [](const uint8_t* a, int n, int v)
+    {
+        for (int i = 0; i < n; ++i)
+            if (a[i] == v)
+                return true;
+        return false;
+    };
+    uint8_t fresh[kMaxChord];
+    for (int i = 0; i < count; ++i)
+        fresh[i] = static_cast<uint8_t>(chordTmp_[static_cast<size_t>(i)]);
+
+    // Re-press (e.g. after an octave change): release the notes this key no longer produces.
+    const KeyRec old = rec;
+    for (int i = 0; i < old.n; ++i)
+        if (!contains(fresh, count, old.notes[static_cast<size_t>(i)]))
+            unrefNote(old.notes[static_cast<size_t>(i)]);
+
+    for (int i = 0; i < count; ++i)
+    {
+        if (contains(old.notes.data(), old.n, fresh[i]))
+        {
+            noteVel_[fresh[i]] = vel; // same note again: retrigger without touching the count
+            routeOn(fresh[i], vel);
+        }
+        else
+            refNote(fresh[i], vel);
+    }
+
+    rec.n = static_cast<uint8_t>(count);
+    for (int i = 0; i < count; ++i)
+        rec.notes[static_cast<size_t>(i)] = fresh[i];
+}
+
+void Engine::releaseKey(int key) noexcept
+{
+    KeyRec& rec = keys_[static_cast<size_t>(key)];
+    if (rec.n == 0)
+        return;
+    const KeyRec old = rec;
+    rec.n = 0;
+    keysDown_ = std::max(0, keysDown_ - 1);
+    for (int i = 0; i < old.n; ++i)
+        unrefNote(old.notes[static_cast<size_t>(i)]);
+}
+
+void Engine::clearKeys() noexcept
+{
+    for (auto& k : keys_)
+        k.n = 0;
+    noteRef_.fill(0);
+    keysDown_ = 0;
+}
+
+void Engine::setPedal(bool down) noexcept
+{
+    pedalDown_ = down;
+    if (arpActive_)
+        arp_.setSustain(down); // the pedal holds the arp pattern instead of the voices
+    else
+        vm_->sustain(down);
+}
+
+void Engine::applyArpEvent(const ArpEvent& e) noexcept
+{
+    if (e.on)
+        vm_->noteOn(e.note, e.vel);
+    else
+        vm_->noteOff(e.note);
+}
+
+void Engine::setArpActive(bool on) noexcept
+{
+    if (on == arpActive_)
+        return;
+    if (on)
+    {
+        arpActive_ = true;
+        vm_->sustain(false);
+        arp_.setSustain(pedalDown_);
+        for (int n = 0; n < 128; ++n) // held keys move from the voices to the arp
+            if (noteRef_[static_cast<size_t>(n)] > 0)
+            {
+                vm_->noteOff(n);
+                arp_.noteOn(n, noteVel_[static_cast<size_t>(n)]);
+            }
+    }
+    else
+    {
+        arpOut_.clear();
+        arp_.stopAll(arpOut_); // note-offs for whatever the arp is sounding right now
+        for (const ArpEvent& e : arpOut_)
+            applyArpEvent(e);
+        arpOut_.clear();
+        arpActive_ = false;
+        arp_.setSustain(false);
+        vm_->sustain(pedalDown_);
+        for (int n = 0; n < 128; ++n) // held keys move from the arp to the voices
+            if (noteRef_[static_cast<size_t>(n)] > 0)
+                vm_->noteOn(n, noteVel_[static_cast<size_t>(n)]);
     }
 }
 } // namespace racso
