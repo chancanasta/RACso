@@ -1,4 +1,6 @@
 add_library(racso_dsp STATIC
+    DualFilter.cpp
+    DualFilter.h
     Engine.cpp
     Engine.h
     Choices.h
@@ -7,6 +9,7 @@ add_library(racso_dsp STATIC
     Oscillator.h
     Params.cpp
     Params.h
+    Svf.h
     Tempo.h
     WaveBank.cpp
     WaveBank.h
