@@ -89,6 +89,11 @@ public:
     ChordMemory& chordMemory() noexcept { return chord_; }
     const ChordMemory& chordMemory() const noexcept { return chord_; }
 
+    // Diagnostics (render tool / tests): the largest |sample| seen just before the safety limiter
+    // since the last call, which resets it. A value above SafetyLimiter::kThreshold means the
+    // limiter engaged. Written by the audio thread; read it on that thread or after processing.
+    float takePreLimiterPeak() const noexcept { return preLimiterPeak_.exchange(0.0f, std::memory_order_relaxed); }
+
 private:
     using Linear = juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>;
     using Multiplicative = juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative>;
@@ -169,6 +174,7 @@ private:
     int64_t arpBlockClock_ = 0; // arpClock_ at the start of the current block
 
     std::atomic<bool> patchFadeRequest_ { false };
+    mutable std::atomic<float> preLimiterPeak_ { 0.0f }; // diagnostics only (takePreLimiterPeak)
     int patchFadeHold_ = 0; // samples left in the current patch fade (audio thread)
 
     double sampleRate_ = 48000.0;

@@ -52,11 +52,13 @@ void writeFixture(PresetManager& pm)
     REQUIRE(pm.saveUser("Wobble", "Bass"));
 }
 
+// Names of the user presets among `indices` (the factory bank's contents do not matter here).
 juce::StringArray names(const PresetManager& pm, const std::vector<int>& indices)
 {
     juce::StringArray out;
     for (int i : indices)
-        out.add(pm.at(i).name);
+        if (!pm.at(i).factory)
+            out.add(pm.at(i).name);
     return out;
 }
 } // namespace
@@ -70,8 +72,7 @@ TEST_CASE("browser filters by category and search", "[browser]")
     const int nFactory = pm.size() - 5;
 
     const auto bassSub = pm.filter("Bass", "sub");
-    REQUIRE(bassSub.size() == 1);
-    CHECK(pm.at(bassSub[0]).name == "Sub Bass");
+    REQUIRE(names(pm, bassSub) == juce::StringArray { "Sub Bass" });
 
     CHECK(names(pm, pm.filter("Bass", "SUB")) == juce::StringArray { "Sub Bass" }); // case-insensitive
     CHECK(names(pm, pm.filter("Bass", "")) == juce::StringArray { "Fat Bass", "Sub Bass", "Wobble" });
@@ -79,8 +80,10 @@ TEST_CASE("browser filters by category and search", "[browser]")
     CHECK(names(pm, pm.filter("All", "  tle ")).size() == 1); // search is trimmed
     CHECK(pm.filter("All", "").size() == static_cast<size_t>(pm.size()));
     CHECK(pm.filter("", "").size() == static_cast<size_t>(pm.size()));
-    CHECK(pm.filter("FX", "").empty());
-    CHECK(pm.filter("Pad", "bass").empty());
+    CHECK(names(pm, pm.filter("FX", "")).isEmpty());
+    CHECK(names(pm, pm.filter("Pad", "bass")).isEmpty());
+    for (const int i : pm.filter("Bass", "")) // factory entries included: all of the category
+        CHECK(pm.at(i).category == "Bass");
     CHECK(static_cast<int>(pm.filter("All", "").size()) == nFactory + 5);
 }
 

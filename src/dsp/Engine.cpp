@@ -324,12 +324,16 @@ void Engine::renderSubBlock(float* outL, float* outR, int n, const ParamSnapshot
     reverb_.process(l, r, n, s.fx.reverb, globalMod_.reverbMix);
 
     // Output stage: master volume (per-sample smoothed), then the safety limiter.
+    float peak = 0.0f;
     for (int i = 0; i < n; ++i)
     {
         const float g = outGain_.getNextValue();
         l[i] *= g;
         r[i] *= g;
+        peak = std::max(peak, std::max(std::abs(l[i]), std::abs(r[i])));
     }
+    if (peak > preLimiterPeak_.load(std::memory_order_relaxed))
+        preLimiterPeak_.store(peak, std::memory_order_relaxed);
     limiter_.process(l, r, n);
 
     if (outR != nullptr)

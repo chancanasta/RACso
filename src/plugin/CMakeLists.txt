@@ -2,7 +2,47 @@
 # Factory presets, embedded as binary data. The factory order is the order of this list
 # (Init first); later tasks append more files here.
 set(RACSO_FACTORY_PRESETS
-    Init.racso)
+    Init.racso
+    "Rubber Floor.racso"
+    "Hollow Thump.racso"
+    "Duo Growler.racso"
+    "Gravel Glide.racso"
+    "Velvet Root.racso"
+    "Notch Knuckle.racso"
+    "Engine Room.racso"
+    "Neon Wire.racso"
+    "Copper Whistle.racso"
+    "Split Signal.racso"
+    "Glass Throat.racso"
+    "Wide Arc.racso"
+    "Comet Tail.racso"
+    "Twin Fang.racso"
+    "Slow Tide.racso"
+    "Paper Lanterns.racso"
+    "Northern Hum.racso"
+    "Dust Cathedral.racso"
+    "Moss Choir.racso"
+    "Amber Drift.racso"
+    "Static Bloom.racso"
+    "Felt Bells.racso"
+    "Tin Organ.racso"
+    "Pluck Garden.racso"
+    "Quartz Keys.racso"
+    "Mallet Field.racso"
+    "Brass Ribbon.racso"
+    "Clockwork Rain.racso"
+    "Chord Machine.racso"
+    "Pulse Ladder.racso"
+    "Tidal Steps.racso"
+    "Firefly Run.racso"
+    "Gated Lattice.racso"
+    "Spiral Stair.racso"
+    "Radio Ghost.racso"
+    "Storm Engine.racso"
+    "Metal Rain.racso"
+    "Sonar Ping.racso"
+    "Wind Tunnel.racso"
+    "Orbit Beacon.racso")
 
 set(RACSO_FACTORY_PRESET_PATHS ${RACSO_FACTORY_PRESETS})
 list(TRANSFORM RACSO_FACTORY_PRESET_PATHS PREPEND "${PROJECT_SOURCE_DIR}/assets/presets/")
@@ -28,6 +68,8 @@ file(CONFIGURE OUTPUT "${RACSO_GENERATED_DIR}/RacsoFactoryPresetList.h"
 add_library(racso_plugin_core STATIC
     MidiLearn.cpp
     MidiLearn.h
+    OfflineRender.cpp
+    OfflineRender.h
     Patch.cpp
     Patch.h
     PluginProcessor.cpp

@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<RACsoPatch version="1" name="Duo Growler" category="Bass" author="RACso">
+  <Params>
+    <P id="aenv.attack" v="0.002" />
+    <P id="aenv.decay" v="0.4" />
+    <P id="aenv.release" v="0.1" />
+    <P id="aenv.sustain" v="0.85" />
+    <P id="arp.div" v="4" />
+    <P id="arp.gate" v="0.6" />
+    <P id="arp.latch" v="0" />
+    <P id="arp.mode" v="0" />
+    <P id="arp.octaves" v="1" />
+    <P id="arp.on" v="0" />
+    <P id="arp.rate" v="6.0000005" />
+    <P id="arp.swing" v="0" />
+    <P id="arp.sync" v="1" />
+    <P id="chord.on" v="0" />
+    <P id="chorus.depth" v="0.5" />
+    <P id="chorus.mix" v="0.35" />
+    <P id="chorus.mode" v="0" />
+    <P id="chorus.on" v="0" />
+    <P id="chorus.rate" v="0.59999996" />
+    <P id="delay.divL" v="9" />
+    <P id="delay.divR" v="10" />
+    <P id="delay.duck" v="0" />
+    <P id="delay.feedback" v="0.35" />
+    <P id="delay.highpass" v="120.000046" />
+    <P id="delay.lowpass" v="7999.9995" />
+    <P id="delay.mix" v="0.25" />
+    <P id="delay.on" v="0" />
+    <P id="delay.pingpong" v="0" />
+    <P id="delay.sync" v="1" />
+    <P id="delay.timeL" v="0.375" />
+    <P id="delay.timeR" v="0.50000006" />
+    <P id="fenv.attack" v="0.002" />
+    <P id="fenv.decay" v="0.4" />
+    <P id="fenv.delay" v="0" />
+    <P id="fenv.release" v="0.2" />
+    <P id="fenv.repeat" v="0" />
+    <P id="fenv.repeatDiv" v="7" />
+    <P id="fenv.repeatRate" v="2" />
+    <P id="fenv.repeatSync" v="0" />
+    <P id="fenv.sustain" v="0.3" />
+    <P id="fenv.toPitch" v="0" />
+    <P id="flt.cutoff" v="650" />
+    <P id="flt.drive" v="10" />
+    <P id="flt.envAmt" v="0.45" />
+    <P id="flt.keytrack" v="0.3" />
+    <P id="flt.lfoAmt" v="0.15" />
+    <P id="flt.lfoSrc" v="0" />
+    <P id="flt.mode" v="2" />
+    <P id="flt.res" v="0.45" />
+    <P id="flt.sep" v="1.3" />
+    <P id="glide.mode" v="2" />
+    <P id="glide.spread" v="0" />
+    <P id="glide.time" v="0.07" />
+    <P id="glide.type" v="0" />
+    <P id="lfo1.div" v="10" />
+    <P id="lfo1.fade" v="0" />
+    <P id="lfo1.poly" v="0" />
+    <P id="lfo1.rate" v="0.35" />
+    <P id="lfo1.retrig" v="0" />
+    <P id="lfo1.sync" v="0" />
+    <P id="lfo1.toPitch" v="0" />
+    <P id="lfo1.wave" v="1" />
+    <P id="lfo2.div" v="10" />
+    <P id="lfo2.fade" v="0" />
+    <P id="lfo2.poly" v="1" />
+    <P id="lfo2.rate" v="3.9999998" />
+    <P id="lfo2.retrig" v="0" />
+    <P id="lfo2.sync" v="0" />
+    <P id="lfo2.toPitch" v="0" />
+    <P id="lfo2.wave" v="1" />
+    <P id="macro1" v="0" />
+    <P id="macro1.amt1" v="0.35" />
+    <P id="macro1.amt2" v="0.15" />
+    <P id="macro1.amt3" v="0" />
+    <P id="macro1.amt4" v="0" />
+    <P id="macro1.dst1" v="10" />
+    <P id="macro1.dst2" v="11" />
+    <P id="macro1.dst3" v="0" />
+    <P id="macro1.dst4" v="0" />
+    <P id="macro2" v="0" />
+    <P id="macro2.amt1" v="0.4" />
+    <P id="macro2.amt2" v="0.3" />
+    <P id="macro2.amt3" v="0" />
+    <P id="macro2.amt4" v="0" />
+    <P id="macro2.dst1" v="21" />
+    <P id="macro2.dst2" v="20" />
+    <P id="macro2.dst3" v="0" />
+    <P id="macro2.dst4" v="0" />
+    <P id="macro3" v="0" />
+    <P id="macro3.amt1" v="-0.4" />
+    <P id="macro3.amt2" v="0" />
+    <P id="macro3.amt3" v="0" />
+    <P id="macro3.amt4" v="0" />
+    <P id="macro3.dst1" v="12" />
+    <P id="macro3.dst2" v="0" />
+    <P id="macro3.dst3" v="0" />
+    <P id="macro3.dst4" v="0" />
+    <P id="macro4" v="0" />
+    <P id="macro4.amt1" v="0.4" />
+    <P id="macro4.amt2" v="0.15" />
+    <P id="macro4.amt3" v="0" />
+    <P id="macro4.amt4" v="0" />
+    <P id="macro4.dst1" v="13" />
+    <P id="macro4.dst2" v="8" />
+    <P id="macro4.dst3" v="0" />
+    <P id="macro4.dst4" v="0" />
+    <P id="master.octave" v="-1" />
+    <P id="menv.attack" v="0.010000005" />
+    <P id="menv.decay" v="0.5000002" />
+    <P id="menv.mode" v="0" />
+    <P id="mix.balance" v="0.5" />
+    <P id="mix.noise" v="0" />
+    <P id="mix.noiseType" v="0" />
+    <P id="mix.ring" v="0" />
+    <P id="mod1.amt" v="0.5" />
+    <P id="mod1.dst" v="12" />
+    <P id="mod1.src" v="8" />
+    <P id="mod2.amt" v="0.3" />
+    <P id="mod2.dst" v="10" />
+    <P id="mod2.src" v="9" />
+    <P id="mod3.amt" v="0" />
+    <P id="mod3.dst" v="0" />
+    <P id="mod3.src" v="0" />
+    <P id="mod4.amt" v="0" />
+    <P id="mod4.dst" v="0" />
+    <P id="mod4.src" v="0" />
+    <P id="mod5.amt" v="0" />
+    <P id="mod5.dst" v="0" />
+    <P id="mod5.src" v="0" />
+    <P id="mod6.amt" v="0" />
+    <P id="mod6.dst" v="0" />
+    <P id="mod6.src" v="0" />
+    <P id="mod7.amt" v="0" />
+    <P id="mod7.dst" v="0" />
+    <P id="mod7.src" v="0" />
+    <P id="mod8.amt" v="0" />
+    <P id="mod8.dst" v="0" />
+    <P id="mod8.src" v="0" />
+    <P id="osc1.pw" v="0.5" />
+    <P id="osc1.shape" v="0" />
+    <P id="osc1.wave" v="0" />
+    <P id="osc2.fine" v="0" />
+    <P id="osc2.octave" v="0" />
+    <P id="osc2.pw" v="0.5" />
+    <P id="osc2.semi" v="0" />
+    <P id="osc2.shape" v="0" />
+    <P id="osc2.sync" v="0" />
+    <P id="osc2.wave" v="0" />
+    <P id="out.panMode" v="0" />
+    <P id="out.volume" v="-8.3" />
+    <P id="reverb.damping" v="0.4" />
+    <P id="reverb.decay" v="2.4999998" />
+    <P id="reverb.mix" v="0.2" />
+    <P id="reverb.mod" v="0.3" />
+    <P id="reverb.on" v="0" />
+    <P id="reverb.predelay" v="0.02" />
+    <P id="reverb.size" v="0.6" />
+    <P id="tempo.internal" v="120" />
+    <P id="vel.amp" v="0.5" />
+    <P id="vel.attack" v="0" />
+    <P id="vel.envAmt" v="0.3" />
+    <P id="vel.release" v="0" />
+    <P id="voice.bendDown" v="2" />
+    <P id="voice.bendUp" v="2" />
+    <P id="voice.legato" v="1" />
+    <P id="voice.mode" v="2" />
+    <P id="voice.poly" v="8" />
+    <P id="voice.uniDetune" v="15" />
+    <P id="voice.uniSpread" v="0.5" />
+    <P id="voice.unison" v="1" />
+  </Params>
+  <Waves>
+    <W slot="1" h="1 0.37892917 0.214798 0.1435873 0.105061114 0.08139323 0.065593794 0.05440941 0.046138186 0.03981072 0.034837764 0.030842267 0.027572703 0.024855401 0.022566918 0.020617314 0.018939633 0.017483104 0.01620858 0.015085441 0.014089417 0.013201044 0.012404552 0.011687034 0.011037839 0.010448101 0.009910391 0.009418435 0.008966911 0.008551263 0.008167585 0.007812501" />
+    <W slot="2" h="1 0 0.18333334 0 0.2 0 0.07857143 0 0.11111111 0 0.05 0 0.07692308 0 0.03666667 0 0.05882353 0 0.028947368 0 0.04761905 0 0.023913044 0 0.04 0 0.020370372 0 0.03448276 0 0.017741935 0" />
+    <W slot="3" h="1 0.8 0.55 0.5 0 0.35 0 0.3 0 0.18 0 0.12 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0" />
+    <W slot="4" h="1 0.5 0 0 0.55 0 0.38 0 0 0 0.3 0 0.22 0 0 0 0.16 0 0.11 0 0 0 0.08 0 0 0 0 0 0 0 0 0" />
+    <W slot="5" h="1 0.06 0.37204108 0.03 0.2349238 0.02 0.17354487 0.015 0.13841456 0.012 0.1155438 0.01 0.09941479 0.008571428 0.0874013 0.0075 0.0780901 0.0066666664 0.07065157 0.006 0.064565815 0.0054545454 0.059490137 0.005 0.055189192 0.0046153846 0.0514959 0.004285714 0.048288293 0.0039999997 0.04547519 0.00375" />
+    <W slot="6" h="0.8517759 0.67413324 0.8975328 0.8317441 0.44032547 0.21290205 0.20778775 0.30551845 0.42748395 0.48000002 0.41131997 0.2720335 0.15079053 0.08493623 0.059534878 0.0509915 0.04717241 0.04445377 0.042105813 0.04000002 0.03809524 0.036363635 0.03478261 0.033333335 0.032 0.03076923 0.029629631 0.028571429 0.027586207 0.026666667 0.025806451 0.025" />
+    <W slot="7" h="0.9931035 1.3759916 1.6301655 1.8 1.9052886 1.9595919 1.974032 1.9581418 1.92 1.8662623 1.8022414 1.7320508 1.6587839 1.584702 1.5114082 1.4399999 1.3711945 1.3054278 1.2429335 1.1838007 1.1280186 1.0755093 1.0261513 0.97979593 0.9362809 0.89543754 0.85709727 0.8210952 0.78727275 0.7554794 0.72557294 0.69742036" />
+    <W slot="8" h="1 0 0 0.5 0 0 0.3779645 0 0 0.31622776 0 0 0.2773501 0 0 0.25 0 0 0.22941573 0 0 0.21320072 0 0 0.2 0 0 0.18898225 0 0 0.1796053 0" />
+  </Waves>
+  <Chord i="" />
+</RACsoPatch>
