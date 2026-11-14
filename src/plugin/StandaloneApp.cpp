@@ -2,7 +2,8 @@
 // (JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1 replaces JUCE's default app; the JUCE wrapper still
 // provides main()). Compared with the default app it
 //   - keeps its settings in %APPDATA%\RACso\standalone.settings (audio device state incl. ASIO, the
-//     enabled MIDI inputs, window position and size, the plug-in state),
+//     enabled MIDI inputs, window position and size, the plug-in state); on the very first run
+//     (no saved device state) every available MIDI input is enabled,
 //   - runs with zero audio inputs, so JUCE's "audio input is muted" banner never appears,
 //   - starts on the patch named by the processor's Settings "lastPatch" when there is no saved state,
 //   - lets the header's MENU open the audio / MIDI settings dialog (RacsoEditor::audioSettingsHandler).
@@ -111,11 +112,20 @@ private:
         // Without a saved plug-in state (first run, or after "Reset to default state") start on the
         // last loaded patch; otherwise the saved state already holds the sound as it was left.
         const bool hadState = settings_->getValue("filterState").isNotEmpty();
+        // The audio device state (JUCE's "audioSetup" entry) also holds which MIDI inputs are enabled.
+        const bool hadDeviceState = settings_->getValue("audioSetup").isNotEmpty();
 
         // RACso is a synth: no audio inputs, stereo out. (With 0 inputs there is no feedback loop,
         // so JUCE shows neither its "audio input is muted" banner nor the mute switch.)
         const juce::Array<juce::StandalonePluginHolder::PluginInOuts> channels { { 0, 2 } };
         auto holder = std::make_unique<juce::StandalonePluginHolder>(settings_.get(), false, juce::String(), nullptr, channels, false);
+
+        // First run: a synth that hears none of the connected keyboards is useless, so enable every
+        // available MIDI input once. From then on the saved selection (the user's choice in the
+        // audio / MIDI settings dialog) is restored as it was; later changes are theirs to make.
+        if (!hadDeviceState)
+            for (const auto& device : juce::MidiInput::getAvailableDevices())
+                holder->deviceManager.setMidiInputDeviceEnabled(device.identifier, true);
 
         if (!hadState)
             if (auto* processor = dynamic_cast<racso::RacsoProcessor*>(holder->processor.get()))

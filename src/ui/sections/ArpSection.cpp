@@ -70,7 +70,11 @@ ArpSection::ArpSection(UiContext& ctx, ChordMemory& chord) : SectionBase("ARP / 
         if (learn_->getToggleState())
             chord_.beginLearn();
         else
+        {
             chord_.endLearn();
+            if (onLearnEnded)
+                onLearnEnded();
+        }
         if (touch_)
             touch_("Chord Learn", learn_->getToggleState() ? "Play a chord" : "Off");
     };

@@ -58,6 +58,11 @@ void Engine::prepare(double sampleRate, int maxBlock)
     for (auto& b : dcBlock_)
         b.prepare(sampleRate, 5.0);
     resetSmoothers();
+    controllerRate_ = 1.0 / (kControllerSmoothSeconds * sampleRate);
+    wheelSmooth_ = wheel_;
+    aftertouchSmooth_ = aftertouch_;
+    expressionSmooth_ = expression_;
+    bendSmooth_ = bend_;
     arp_.prepare(sampleRate);
     arp_.reset();
     arpActive_ = false;
@@ -69,6 +74,28 @@ void Engine::prepare(double sampleRate, int maxBlock)
     patchFadeHold_ = 0;
     firstBlock_ = true;
     prepared_ = true;
+}
+
+void Engine::flushAfterBypass() noexcept
+{
+    if (!prepared_)
+        return;
+    vm_->allSoundOff();
+    arp_.allNotesOff();
+    clearKeys();
+    pedalDown_ = false;
+    if (arpActive_)
+        arp_.setSustain(false);
+    else
+        vm_->sustain(false);
+    // FX tails and filter / envelope state from before the bypass must not resume.
+    chorus_.reset();
+    delay_.reset();
+    reverb_.reset();
+    for (auto& b : dcBlock_)
+        b.reset();
+    duckEnv_.reset();
+    limiter_.reset();
 }
 
 void Engine::resetSmoothers() noexcept
@@ -170,8 +197,9 @@ void Engine::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, c
     firstBlock_ = false;
 
     vp_ = s.vp; // smoothed fields are overwritten per sub-block
-    const double bpm = (transport.playing && transport.bpm > 0.0) ? transport.bpm
-                                                                  : static_cast<double>(s.tempoInternal);
+    // Any tempo the host reports wins, also while it is stopped (jamming in a 90 BPM project must
+    // not run at tempo.internal); tempo.internal is the fallback when there is none (standalone).
+    const double bpm = transport.bpm > 0.0 ? transport.bpm : static_cast<double>(s.tempoInternal);
     for (int i = 0; i < 2; ++i)
         vp_.lfo[i].hz = s.lfoSync[i] ? syncedHz(bpm, s.lfoDiv[i]) : s.lfoRateHz[i];
     vp_.fenv.repeatHz = s.fenvRepeatSync ? syncedHz(bpm, s.fenvRepeatDiv) : s.fenvRepeatRateHz;
@@ -247,15 +275,30 @@ void Engine::renderSubBlock(float* outL, float* outR, int n, const ParamSnapshot
     for (size_t i = 0; i < 4; ++i)
         macroValues_[i] = sm_.macroValue[i].skip(n);
 
-    vp_.bend = bend_ >= 0.0f ? bend_ * static_cast<float>(s.bendUp) : bend_ * static_cast<float>(s.bendDown);
+    // 7-bit controllers (and the bend) glide to their latest value over ~5 ms instead of stepping.
+    {
+        const float a = 1.0f - std::exp(-static_cast<float>(n) * static_cast<float>(controllerRate_));
+        auto glide = [a](float& cur, float goal) noexcept
+        {
+            cur += (goal - cur) * a;
+            if (std::abs(goal - cur) < 1.0e-5f)
+                cur = goal; // land exactly (also keeps the value out of denormal territory)
+        };
+        glide(wheelSmooth_, wheel_);
+        glide(aftertouchSmooth_, aftertouch_);
+        glide(expressionSmooth_, expression_);
+        glide(bendSmooth_, bend_);
+    }
+
+    vp_.bend = bendSmooth_ >= 0.0f ? bendSmooth_ * static_cast<float>(s.bendUp) : bendSmooth_ * static_cast<float>(s.bendDown);
 
     matrix_.setSlots(slots_, macros_, macroValues_);
 
     // Global mod sources (per-voice entries stay 0; the voices fill them in).
-    globalSrc_[srcIndex(ModSrc::ModWheel)] = wheel_;
-    globalSrc_[srcIndex(ModSrc::Aftertouch)] = aftertouch_;
-    globalSrc_[srcIndex(ModSrc::Expression)] = expression_;
-    globalSrc_[srcIndex(ModSrc::PitchBend)] = bend_;
+    globalSrc_[srcIndex(ModSrc::ModWheel)] = wheelSmooth_;
+    globalSrc_[srcIndex(ModSrc::Aftertouch)] = aftertouchSmooth_;
+    globalSrc_[srcIndex(ModSrc::Expression)] = expressionSmooth_;
+    globalSrc_[srcIndex(ModSrc::PitchBend)] = bendSmooth_;
     for (size_t i = 0; i < 4; ++i)
         globalSrc_[srcIndex(ModSrc::Macro1) + static_cast<int>(i)] = macroValues_[i];
     globalSrc_[srcIndex(ModSrc::Lfo1)] = lfoPoly_[0] ? 0.0f : globalLfoVal_[0];

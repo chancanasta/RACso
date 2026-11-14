@@ -130,7 +130,8 @@ public:
     void releaseResources() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
-    // Bypassed: silence, and the queued on-screen notes are discarded (released on resume).
+    // Bypassed: silence, and the queued on-screen notes are discarded; on resume every voice and FX
+    // tail is flushed (the host's note-offs during the bypass never arrived).
     void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
@@ -140,7 +141,9 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    // How long sound can ring on after the last note (any thread, a few atomic reads): the longest of
+    // the amp release, the delay repeats and the reverb decay that are switched on, capped at 30 s.
+    double getTailLengthSeconds() const override;
 
     // Presets are browsed through presets(); MIDI program changes select them directly.
     int getNumPrograms() override { return 1; }
@@ -193,9 +196,13 @@ public:
     uint32_t hostWheelSerial() const noexcept { return hostWheelSerial_.load(std::memory_order_acquire); }
 
     // Harmonic editor (message thread). Replaces custom slot `slot` (0..7) with `harmonics`
-    // (each clamped to 0..1); the tables are rebuilt in the background and go live at once.
+    // (through limitHarmonicPeak: negatives -> 0, a peak above 1 is scaled to 1, not clipped); the
+    // tables are rebuilt in the background and go live at once.
     // Never changes any oscillator's wave selection.
     void setCustomHarmonics(int slot, const std::array<float, kCustomHarmonics>& harmonics);
+    // Message thread: tells the host that saved state changed without a parameter changing (harmonic
+    // edits, a learned chord), so it marks the project dirty. Never call it with a lock held.
+    void notifyNonParameterStateChanged();
     // The recipes the editor should show: the newest bank set plus edits not built yet.
     CustomWaveSet::Harmonics editableCustomHarmonics() const;
     // Background builds executed so far / nothing requested, building or spacing out (tests).
@@ -223,6 +230,7 @@ private:
     std::bitset<16 * 128> uiNoteSounding_;  // audio thread: UI note-ons delivered to the engine
     std::atomic<int> uiDiscardCount_ { 0 }; // backlog to drop at the next block (prepare / release)
     bool releaseUiNotes_ = false;           // audio thread: note-offs owed after a discard
+    bool wasBypassed_ = false;              // audio thread: processBlockBypassed ran since the last processBlock
     std::bitset<16> sustainReleased_;       // audio thread: sustain-off sent since CC 64 became learned
     std::atomic<int> uiBend_ { 8192 }, uiModWheel_ { 0 };
     int sentBend_ = 8192, sentModWheel_ = 0; // audio thread: last values emitted

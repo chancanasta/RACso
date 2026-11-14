@@ -86,7 +86,7 @@ void PresetManager::scan()
 
     const juce::ScopedLock sl(lock_);
     presets_ = std::move(list);
-    selectLocked(currentName_);
+    selectLocked(currentName_, currentCategory_);
 }
 
 int PresetManager::size() const
@@ -236,7 +236,7 @@ bool PresetManager::saveUser(const juce::String& name, const juce::String& categ
     const juce::ScopedLock sl(lock_);
     lastError_.clear();
     currentName_ = n;
-    selectLocked(n);
+    selectLocked(n, currentCategory_);
     return true;
 }
 
@@ -356,16 +356,17 @@ void PresetManager::previous()
     load(c < 0 ? n - 1 : (c - 1 + n) % n);
 }
 
-void PresetManager::setCurrentByName(const juce::String& name)
+void PresetManager::setCurrentByName(const juce::String& name, const juce::String& fallbackCategory)
 {
     const juce::ScopedLock sl(lock_);
     currentName_ = name;
-    selectLocked(name);
+    selectLocked(name, fallbackCategory);
 }
 
-void PresetManager::selectLocked(const juce::String& name)
+void PresetManager::selectLocked(const juce::String& name, juce::String fallbackCategory)
 {
     current_ = -1;
+    currentCategory_ = std::move(fallbackCategory); // overwritten below when the name is in the bank
     for (size_t i = 0; i < presets_.size(); ++i)
         if (name.isNotEmpty() && presets_[i].name == name)
         {

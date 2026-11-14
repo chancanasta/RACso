@@ -74,8 +74,10 @@ public:
     void next();     // wraps
     void previous(); // wraps
 
-    // State recall: remembers the name and selects the matching preset if there is one.
-    void setCurrentByName(const juce::String& name);
+    // State recall: remembers the name and selects the matching preset if there is one (its category
+    // then wins). Without a match the category becomes `fallbackCategory` (the recalled patch's own;
+    // empty if unknown), never the previous preset's.
+    void setCurrentByName(const juce::String& name, const juce::String& fallbackCategory = {});
 
     // Reads and parses preset `index` without applying it.
     std::optional<Patch> read(int index, juce::String& warning) const;
@@ -85,7 +87,7 @@ public:
 
 private:
     static juce::String legalName(const juce::String& name);
-    void selectLocked(const juce::String& name);
+    void selectLocked(const juce::String& name, juce::String fallbackCategory);
 
     ApplyFn apply_;
     CaptureFn capture_;

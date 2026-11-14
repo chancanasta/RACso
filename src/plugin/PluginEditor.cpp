@@ -50,6 +50,8 @@ public:
           keyboard(proc)
     {
         setOpaque(true);
+        // A learned chord is saved state that is not a parameter: tell the host when a learn ends.
+        arp.onLearnEnded = [&proc] { proc.notifyNonParameterStateChanged(); };
         const std::pair<juce::Component*, SectionId> placed[] = {
             { &header, SectionId::Header }, { &osc1, SectionId::Osc1 },         { &osc2, SectionId::Osc2 },
             { &mix, SectionId::Mix },       { &filter, SectionId::Filter },     { &env, SectionId::Envelopes },

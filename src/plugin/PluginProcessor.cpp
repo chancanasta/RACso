@@ -1,6 +1,9 @@
 #include "PluginProcessor.h"
 
+#include <algorithm>
 #include <cmath>
+
+#include "dsp/Tempo.h"
 
 namespace racso
 {
@@ -76,9 +79,42 @@ void RacsoProcessor::releaseResources()
     uiDiscardCount_.store(uiMidi_.numReady(), std::memory_order_release);
 }
 
+double RacsoProcessor::getTailLengthSeconds() const
+{
+    auto value = [this](const char* id, float fallback)
+    {
+        const auto* v = apvts.getRawParameterValue(id);
+        return v != nullptr ? v->load(std::memory_order_relaxed) : fallback;
+    };
+    constexpr double kMaxTail = 30.0;
+
+    // Longest ring-out of the switched-on effects. The reverb decay is its RT60; the delay repeats
+    // until the feedback has taken them 60 dB down (feedback is limited to 0.95).
+    double fxTail = 0.0;
+    if (value(pid::reverbOn, 0.0f) >= 0.5f)
+        fxTail = std::max(fxTail, static_cast<double>(value(pid::reverbDecay, 2.5f)));
+    if (value(pid::delayOn, 0.0f) >= 0.5f)
+    {
+        double timeL = value(pid::delayTimeL, 0.375f), timeR = value(pid::delayTimeR, 0.375f);
+        if (value(pid::delaySync, 0.0f) >= 0.5f)
+        {
+            const double beat = 60.0 / std::max(40.0, static_cast<double>(value(pid::tempoInternal, 120.0f)));
+            const auto last = static_cast<int>(Division::Count) - 1;
+            timeL = beat * divisionBeats(static_cast<Division>(juce::jlimit(0, last, juce::roundToInt(value(pid::delayDivL, 0.0f)))));
+            timeR = beat * divisionBeats(static_cast<Division>(juce::jlimit(0, last, juce::roundToInt(value(pid::delayDivR, 0.0f)))));
+        }
+        const double feedback = juce::jlimit(0.0, 0.95, static_cast<double>(value(pid::delayFeedback, 0.35f)));
+        const double repeats = 1.0 + (feedback > 0.0 ? std::ceil(std::log(0.001) / std::log(feedback)) : 0.0);
+        fxTail = std::max(fxTail, std::max(timeL, timeR) * repeats);
+    }
+    // The amp release plays out first; the effects ring on after it.
+    return std::min(kMaxTail, static_cast<double>(value(pid::aenvRelease, 0.25f)) + fxTail);
+}
+
 void RacsoProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     buffer.clear();
+    wasBypassed_ = true; // the next processBlock flushes whatever the engine still holds
     uiDiscardCount_.store(0, std::memory_order_relaxed);
     uiMidi_.discard(uiMidi_.numReady());
     releaseUiNotes_ = true; // the discarded messages may have held note-offs
@@ -211,6 +247,11 @@ void RacsoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         uiMidi_.discard(stale);
         releaseUiNotes_ = true;
     }
+    if (wasBypassed_) // back from a host bypass: its note-offs were never seen
+    {
+        wasBypassed_ = false;
+        engine_.flushAfterBypass();
+    }
     juce::MidiBuffer* toEngine = &midi;
     const int bend = uiBend_.load(std::memory_order_relaxed);
     const int modWheel = uiModWheel_.load(std::memory_order_relaxed);
@@ -313,10 +354,11 @@ void RacsoProcessor::setStateInformation(const void* data, int sizeInBytes)
     if (!patch)
         return;
     applyPatch(*patch);
+    // A name that is not in the bank (a renamed / deleted preset) takes the patch's own category.
     if (const auto* state = xml->getChildByName("State"))
-        presets_.setCurrentByName(state->getStringAttribute("currentPreset"));
+        presets_.setCurrentByName(state->getStringAttribute("currentPreset"), patch->category);
     else
-        presets_.setCurrentByName(patch->name);
+        presets_.setCurrentByName(patch->name, patch->category);
 }
 
 void RacsoProcessor::handleProgramChange(int program)
@@ -347,26 +389,35 @@ void RacsoProcessor::setCustomHarmonics(int slot, const std::array<float, kCusto
     if (slot < 0 || slot >= kNumCustomWaves)
         return;
 
-    const std::lock_guard<std::mutex> lock(editMutex_);
-    // Rebase the chain on the bank whenever something other than our own builds (a patch load)
-    // published or staged a set since the chain last saw the bank.
-    uint64_t newest = 0;
-    auto bankHarmonics = engine_.waveBank().customHarmonics(&newest);
-    if (!editChainValid_ || newest != editGeneration_)
     {
-        editHarmonics_ = bankHarmonics;
-        editGeneration_ = newest;
-        editChainValid_ = true;
+        const std::lock_guard<std::mutex> lock(editMutex_);
+        // Rebase the chain on the bank whenever something other than our own builds (a patch load)
+        // published or staged a set since the chain last saw the bank.
+        uint64_t newest = 0;
+        auto bankHarmonics = engine_.waveBank().customHarmonics(&newest);
+        if (!editChainValid_ || newest != editGeneration_)
+        {
+            editHarmonics_ = bankHarmonics;
+            editGeneration_ = newest;
+            editChainValid_ = true;
+        }
+        auto& row = editHarmonics_[static_cast<size_t>(slot)];
+        for (size_t i = 0; i < row.size(); ++i)
+            row[i] = harmonics[i];
+        limitHarmonicPeak(row); // scaled, not clipped: a peak above 1 keeps the recipe's ratios
+        buildRequested_ = true;
+        if (!builderScheduled_ && !shuttingDown_.load())
+        {
+            builderScheduled_ = true;
+            harmonicPool_.addJob([this] { runHarmonicBuilds(); });
+        }
     }
-    auto& row = editHarmonics_[static_cast<size_t>(slot)];
-    for (size_t i = 0; i < row.size(); ++i)
-        row[i] = std::isfinite(harmonics[i]) ? juce::jlimit(0.0f, 1.0f, harmonics[i]) : 0.0f;
-    buildRequested_ = true;
-    if (!builderScheduled_ && !shuttingDown_.load())
-    {
-        builderScheduled_ = true;
-        harmonicPool_.addJob([this] { runHarmonicBuilds(); });
-    }
+    notifyNonParameterStateChanged(); // outside editMutex_
+}
+
+void RacsoProcessor::notifyNonParameterStateChanged()
+{
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 CustomWaveSet::Harmonics RacsoProcessor::editableCustomHarmonics() const

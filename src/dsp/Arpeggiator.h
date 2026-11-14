@@ -38,8 +38,8 @@ struct ArpEvent
 //
 // Timing. With sync on and the host playing, steps are locked to the host PPQ grid (the step with
 // grid index k starts at ppq = k * divisionBeats). Otherwise the arpeggiator free-runs from the
-// first key press: at HostTransport::bpm when synced (the engine passes tempo.internal while the
-// host is stopped), at rateHz when not. Every second step is delayed by swing * stepLength / 2. A
+// first key press: at HostTransport::bpm when synced (the engine passes the host's tempo when it
+// reports one, even while stopped, else tempo.internal), at rateHz when not. Every second step is delayed by swing * stepLength / 2. A
 // note lasts gate * stepLength, but ends at least one sample before the next grid step, so a
 // note-off is always emitted before the next note-on (even of the same pitch) and never cuts it.
 //

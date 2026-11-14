@@ -6,7 +6,7 @@ namespace racso
 struct HostTransport
 {
     bool playing = false;
-    double bpm = 120.0;
+    double bpm = 0.0; // the host's tempo; <= 0: the host reports none (the engine uses tempo.internal)
     double ppqPosition = 0.0;
 };
 } // namespace racso

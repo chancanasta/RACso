@@ -31,7 +31,7 @@ class WaveBank;
 // process() splits the block into sub-blocks of at most kSubBlock samples, also split at every
 // MIDI event position, so events are sample-accurate. Per sub-block it advances the parameter
 // smoothers (juce::SmoothedValue, 20 ms) toward the snapshot, resolves tempo-synced rates (host
-// BPM while the host plays, else tempo.internal), runs the two global (mono) LFOs, fills the
+// BPM whenever the host reports one, else tempo.internal), runs the two global (mono) LFOs, fills the
 // global mod sources and renders the voices. Choice / int / bool parameters apply immediately.
 // The output gain (out.volume) is smoothed per sample, then the safety limiter runs.
 //
@@ -50,8 +50,8 @@ class WaveBank;
 //
 // FX: chorus -> stereo delay -> FDN reverb run on the stereo voice sum, before the master volume
 // and the safety limiter. The globally computed FX mix offsets (mod matrix + macros) are passed to
-// the effects as `mixOffset`. Synced delay times resolve with the host BPM while the host plays,
-// else tempo.internal (same rule as the LFOs). The delay's ducking envelope follows the dry voice
+// the effects as `mixOffset`. Synced delay times resolve with the host BPM whenever the host reports one
+// (also while it is stopped), else tempo.internal (same rule as the LFOs). The delay's ducking envelope follows the dry voice
 // sum (10 ms / 250 ms). Each effect fades over 10 ms when toggled and is cleared once fully
 // off. The globally computed FX mod offsets are also available through globalMod().
 //
@@ -86,6 +86,12 @@ public:
     {
         return patchFadeHold_ > 0 || patchFadeRequest_.load(std::memory_order_seq_cst);
     }
+
+    // Audio thread, before the first process() after the host had the plug-in bypassed (its MIDI,
+    // including note-offs, never arrived): steals every voice, forgets held keys / chord expansion /
+    // the pedal, silences the arpeggiator and clears the FX tails, the DC blocker, the ducker and the
+    // limiter, so nothing stuck or stale resumes. Controllers (wheel, bend, ...) keep their values.
+    void flushAfterBypass() noexcept;
 
     WaveBank& waveBank() noexcept { return *bank_; }
     const WaveBank& waveBank() const noexcept { return *bank_; }
@@ -157,8 +163,13 @@ private:
     Smoothers sm_;
     Linear outGain_;
 
-    // MIDI state.
+    // MIDI state. The raw controller values are one-pole smoothed (kControllerSmoothSeconds, once per
+    // sub-block) into the *Smooth_ values that feed the mod matrix and the pitch, so 7-bit steps do
+    // not zipper.
+    static constexpr double kControllerSmoothSeconds = 0.005;
     float wheel_ = 0.0f, aftertouch_ = 0.0f, expression_ = 0.0f, bend_ = 0.0f; // bend -1..1
+    float wheelSmooth_ = 0.0f, aftertouchSmooth_ = 0.0f, expressionSmooth_ = 0.0f, bendSmooth_ = 0.0f;
+    double controllerRate_ = 1.0 / (kControllerSmoothSeconds * 48000.0); // 1 / smoothing time in samples
     std::array<KeyRec, 128> keys_{};     // incoming key -> notes its key-down produced
     std::array<uint8_t, 128> noteRef_{}; // note -> number of keys currently holding it
     std::array<float, 128> noteVel_{};
