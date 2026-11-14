@@ -12,11 +12,13 @@ RacsoProcessor::RacsoProcessor(juce::File userPresetFolderOverride)
                userPresetFolderOverride)
 {
     presets_.scan();
+    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr) // none in some headless tests
+        startTimerHz(30);
 }
 
 RacsoProcessor::~RacsoProcessor()
 {
-    cancelPendingUpdate();
+    stopTimer();
 }
 
 void RacsoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
@@ -46,13 +48,11 @@ void RacsoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         }
     }
 
-    // Program changes are loaded on the message thread, never here.
+    // Program changes are loaded on the message thread, never here: just a lock-free atomic store
+    // that the message-thread timer picks up (the last one in the block wins).
     for (const auto meta : midi)
         if (meta.numBytes >= 2 && (meta.data[0] & 0xF0) == 0xC0)
-        {
             pendingProgram_.store(meta.data[1] & 0x7F, std::memory_order_release);
-            triggerAsyncUpdate(); // posts a message; safe from the audio thread
-        }
 
     // While a patch fade is pending or running, keep rendering with the previous snapshot so the
     // fading voices are not switched to the new patch's waveforms / modes mid-fade.
@@ -63,8 +63,10 @@ void RacsoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
 void RacsoProcessor::applyPatch(const Patch& patch)
 {
-    engine_.requestPatchFade(); // before the values change, so the next block freezes the snapshot
-    racso::applyPatch(patch, apvts, engine_.waveBank(), engine_.chordMemory());
+    // The fade is requested after the new tables are built but before any value changes, so the
+    // next block freezes the snapshot; the staged tables go live when the fade has ended.
+    racso::applyPatch(patch, apvts, engine_.waveBank(), engine_.chordMemory(),
+                      [this] { engine_.requestPatchFade(); });
 }
 
 Patch RacsoProcessor::capturePatch(const juce::String& name, const juce::String& category) const
@@ -104,11 +106,17 @@ void RacsoProcessor::handleProgramChange(int program)
         presets_.load(program);
 }
 
-void RacsoProcessor::handleAsyncUpdate()
+void RacsoProcessor::dispatchPendingProgramChange()
 {
     const int program = pendingProgram_.exchange(-1, std::memory_order_acq_rel);
     if (program >= 0)
         handleProgramChange(program);
+}
+
+void RacsoProcessor::timerCallback()
+{
+    dispatchPendingProgramChange();
+    engine_.waveBank().collectGarbage(); // frees wave sets the audio thread can no longer reach
 }
 
 juce::AudioProcessorEditor* RacsoProcessor::createEditor()

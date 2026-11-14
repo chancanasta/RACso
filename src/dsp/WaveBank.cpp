@@ -137,30 +137,112 @@ const WaveTable& WaveBank::saw() const { return basicTables().saw; }
 const WaveTable& WaveBank::triangle() const { return basicTables().triangle; }
 const WaveTable& WaveBank::sine() const { return basicTables().sine; }
 
+CustomWaveSet* WaveBank::adopt(std::unique_ptr<CustomWaveSet> set)
+{
+    set->generation = ++nextGeneration_;
+    auto* raw = set.get();
+    owned_.push_back(Owned{ std::move(set) });
+    return raw;
+}
+
+void WaveBank::advanceLive(std::atomic<const CustomWaveSet*>& live, const CustomWaveSet* set) noexcept
+{
+    // Only ever move to a newer generation. `cur` may be dereferenced: it is reachable, and the
+    // caller is either inside an audio block or holds the mutex, so it cannot be freed meanwhile.
+    const CustomWaveSet* cur = live.load(std::memory_order_seq_cst);
+    while ((cur == nullptr || set->generation > cur->generation)
+           && !live.compare_exchange_weak(cur, set, std::memory_order_seq_cst))
+    {
+    }
+}
+
 void WaveBank::publishCustom(std::unique_ptr<CustomWaveSet> set)
 {
     if (set == nullptr)
         return;
 
     const std::lock_guard<std::mutex> lock(mutex_);
-    custom_.store(set.get(), std::memory_order_release);
-    if (current_ != nullptr)
-        retired_.push_back(std::move(current_));
-    current_ = std::move(set);
+    auto* raw = adopt(std::move(set));
+    // A staged set is older by construction: drop it. If the audio thread grabs it first, it
+    // loses the generation compare-exchange in advanceLive and is discarded there.
+    const CustomWaveSet* staged = pending_.load(std::memory_order_seq_cst);
+    if (staged != nullptr)
+        pending_.compare_exchange_strong(staged, nullptr, std::memory_order_seq_cst);
+    advanceLive(custom_, raw);
+}
+
+void WaveBank::stageCustom(std::unique_ptr<CustomWaveSet> set)
+{
+    if (set == nullptr)
+        return;
+
+    const std::lock_guard<std::mutex> lock(mutex_);
+    pending_.store(adopt(std::move(set)), std::memory_order_seq_cst);
+}
+
+bool WaveBank::commitPending() noexcept
+{
+    return makeLive(takePending());
+}
+
+bool WaveBank::makeLive(const CustomWaveSet* set) noexcept
+{
+    if (set == nullptr)
+        return false;
+    advanceLive(custom_, set);
+    return custom_.load(std::memory_order_seq_cst) == set;
+}
+
+void WaveBank::returnPending(const CustomWaveSet* set) noexcept
+{
+    const CustomWaveSet* expected = nullptr;
+    if (set != nullptr)
+        pending_.compare_exchange_strong(expected, set, std::memory_order_seq_cst);
 }
 
 void WaveBank::collectGarbage()
 {
-    // Keep the newest retired set (the immediately previous publish); free the older ones.
     const std::lock_guard<std::mutex> lock(mutex_);
-    if (retired_.size() > 1)
-        retired_.erase(retired_.begin(), retired_.end() - 1);
+    // Order matters (see the protocol in the header): both atomics first, then the block counter.
+    const CustomWaveSet* live = custom_.load(std::memory_order_seq_cst);
+    const CustomWaveSet* staged = pending_.load(std::memory_order_seq_cst);
+    const uint64_t seq = audioSeq_.load(std::memory_order_seq_cst);
+
+    for (auto it = owned_.begin(); it != owned_.end();)
+    {
+        if (it->set.get() == live || it->set.get() == staged)
+        {
+            it->unreachable = false;
+            ++it;
+            continue;
+        }
+        if (!it->unreachable)
+        {
+            it->unreachable = true;
+            it->seqWhenUnreachable = seq;
+        }
+        const bool blockWasInFlight = (it->seqWhenUnreachable & 1u) != 0u;
+        if (!blockWasInFlight || seq != it->seqWhenUnreachable)
+            it = owned_.erase(it);
+        else
+            ++it;
+    }
 }
 
 CustomWaveSet::Harmonics WaveBank::customHarmonics() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
-    return current_->harmonics;
+    const CustomWaveSet* newest = nullptr;
+    for (const auto& o : owned_)
+        if (newest == nullptr || o.set->generation > newest->generation)
+            newest = o.set.get();
+    return newest != nullptr ? newest->harmonics : defaultCustomHarmonics();
+}
+
+int WaveBank::ownedSetCount() const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return static_cast<int>(owned_.size());
 }
 
 CustomWaveSet::Harmonics WaveBank::defaultCustomHarmonics()

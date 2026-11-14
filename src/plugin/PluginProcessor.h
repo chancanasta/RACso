@@ -17,15 +17,17 @@ namespace racso
 
 // Threading summary
 // - processBlock (audio thread): reads the parameter snapshot (frozen while a patch fade runs),
-//   runs the engine, and forwards MIDI program changes to the message thread (atomic +
-//   AsyncUpdater); it never loads presets, touches files, allocates or locks.
+//   runs the engine, and hands MIDI program changes to the message thread through an atomic
+//   that a 30 Hz message-thread timer drains (no OS call, no lock); it never loads presets,
+//   touches files, allocates or locks.
 // - applyPatch / setStateInformation: any non-audio thread. Some hosts call setStateInformation
 //   off the message thread (even during playback); everything applyPatch touches is safe there:
-//   parameter values go through setValueNotifyingHost (atomic), WaveBank publishes under a mutex
-//   the audio thread never takes, the chord memory publishes through its double buffer and the
-//   engine fade is an atomic flag.
+//   parameter values go through setValueNotifyingHost (atomic), the new custom wave set is staged
+//   on the WaveBank (under a mutex the audio thread never takes) and swapped in by the audio
+//   thread after the fade, the chord memory publishes through its double buffer and the engine
+//   fade is an atomic flag.
 // - Preset browsing (presets()) and program changes: message thread.
-class RacsoProcessor final : public juce::AudioProcessor, private juce::AsyncUpdater
+class RacsoProcessor final : public juce::AudioProcessor, private juce::Timer
 {
 public:
     // userPresetFolderOverride: tests; empty -> %USERPROFILE%\Documents\RACso\Presets.
@@ -63,8 +65,9 @@ public:
 
     // Message thread: program change n -> presets().load(n) when n < presets().size().
     void handleProgramChange(int program);
-    // Message thread: run a program change posted by processBlock now (tests; normally async).
-    void dispatchPendingProgramChange() { handleUpdateNowIfNeeded(); }
+    // Message thread: handle a program change posted by processBlock now (the timer does this
+    // every ~33 ms; tests call it directly).
+    void dispatchPendingProgramChange();
 
     WaveBank& waveBank() noexcept { return engine_.waveBank(); }
     const WaveBank& waveBank() const noexcept { return engine_.waveBank(); }
@@ -76,7 +79,7 @@ public:
     juce::AudioProcessorValueTreeState apvts;
 
 private:
-    void handleAsyncUpdate() override;
+    void timerCallback() override; // message thread: pending program change + wave-set GC
 
     ParamSnapshot snapshot_; // after apvts: resolves its parameter pointers from it
     Engine engine_;

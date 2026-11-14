@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -58,8 +59,11 @@ Patch capturePatch(const juce::AudioProcessorValueTreeState&, const WaveBank&, c
                    juce::String name, juce::String category);
 
 // Any non-audio thread (see RacsoProcessor::applyPatch for the version that also fades the voices
-// out). Sets every parameter with setValueNotifyingHost (parameters absent from the patch go to
-// their defaults), publishes the wave recipes when they differ from the live ones, and sets the
-// chord memory.
-void applyPatch(const Patch&, juce::AudioProcessorValueTreeState&, WaveBank&, ChordMemory&);
+// out). Builds new custom tables if the recipes differ, then calls `beforeChange` (the processor
+// requests the engine fade there), sets every parameter with setValueNotifyingHost (parameters
+// absent from the patch go to their defaults), stages the tables on the bank (WaveBank::stageCustom:
+// they go live when the engine's audio thread commits them, after its fade) and sets the chord
+// memory.
+void applyPatch(const Patch&, juce::AudioProcessorValueTreeState&, WaveBank&, ChordMemory&,
+                const std::function<void()>& beforeChange = {});
 } // namespace racso

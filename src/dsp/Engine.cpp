@@ -133,6 +133,7 @@ void Engine::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, c
                      const HostTransport& transport)
 {
     juce::ScopedNoDenormals noDenormals;
+    const WaveBank::AudioBlockScope bankBlock(*bank_); // custom-set pointers are only taken in here
     buffer.clear();
     const int n = buffer.getNumSamples();
     const int nch = buffer.getNumChannels();
@@ -142,13 +143,25 @@ void Engine::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, c
     float* L = buffer.getWritePointer(0);
     float* R = nch > 1 ? buffer.getWritePointer(1) : nullptr;
 
-    if (patchFadeRequest_.exchange(false, std::memory_order_acq_rel))
+    if (patchFadeRequest_.exchange(false, std::memory_order_seq_cst))
     {
         vm_->allSoundOff();
         arp_.allNotesOff();
         clearKeys();
         patchFadeHold_ = static_cast<int>(std::ceil(kPatchFadeSeconds * sampleRate_));
     }
+    // A staged custom wave set (patch load) goes live only once the fade is over, so no sounding
+    // voice jumps to a different table. The patch requests its fade before staging, so the flag
+    // is re-checked after taking the set: if it is set now, this set belongs to a fade that starts
+    // next block, and it goes back.
+    if (patchFadeHold_ == 0)
+        if (const CustomWaveSet* staged = bank_->takePending())
+        {
+            if (patchFadeRequest_.load(std::memory_order_seq_cst))
+                bank_->returnPending(staged);
+            else
+                bank_->makeLive(staged);
+        }
 
     // Block-rate state: choice / int / bool parameters apply immediately.
     vm_->configure(s.voice);

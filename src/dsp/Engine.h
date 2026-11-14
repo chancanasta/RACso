@@ -72,13 +72,14 @@ public:
     // silences the arpeggiator, so no note of the old patch survives and none gets stuck.
     // For kPatchFadeSeconds after that the caller should keep handing process() the snapshot it
     // had before the patch (see patchFadeBusy()), so the fading voices are not hit by the new
-    // patch's un-smoothed choice parameters mid-fade.
+    // patch's un-smoothed choice parameters mid-fade. A custom wave set staged on the WaveBank
+    // (WaveBank::stageCustom) goes live only after the fade; request the fade BEFORE staging.
     static constexpr double kPatchFadeSeconds = 0.005;
-    void requestPatchFade() noexcept { patchFadeRequest_.store(true, std::memory_order_release); }
+    void requestPatchFade() noexcept { patchFadeRequest_.store(true, std::memory_order_seq_cst); }
     // Audio thread: true while a requested fade is pending or still running.
     bool patchFadeBusy() const noexcept
     {
-        return patchFadeHold_ > 0 || patchFadeRequest_.load(std::memory_order_acquire);
+        return patchFadeHold_ > 0 || patchFadeRequest_.load(std::memory_order_seq_cst);
     }
 
     WaveBank& waveBank() noexcept { return *bank_; }

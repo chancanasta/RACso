@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <functional>
 #include <set>
 #include <string>
 #include <system_error>
@@ -198,8 +199,18 @@ Patch capturePatch(const juce::AudioProcessorValueTreeState& apvts, const WaveBa
     return p;
 }
 
-void applyPatch(const Patch& p, juce::AudioProcessorValueTreeState& apvts, WaveBank& bank, ChordMemory& chord)
+void applyPatch(const Patch& p, juce::AudioProcessorValueTreeState& apvts, WaveBank& bank, ChordMemory& chord,
+                const std::function<void()>& beforeChange)
 {
+    // Build the new tables first (slow, allocates) so the fade requested by beforeChange is not
+    // spent waiting for them.
+    std::unique_ptr<CustomWaveSet> waves;
+    if (bank.customHarmonics() != p.customHarmonics)
+        waves = makeCustomWaveSet(p.customHarmonics);
+
+    if (beforeChange)
+        beforeChange();
+
     for (auto* param : apvts.processor.getParameters())
     {
         auto* rp = dynamic_cast<juce::RangedAudioParameter*>(param);
@@ -212,10 +223,10 @@ void applyPatch(const Patch& p, juce::AudioProcessorValueTreeState& apvts, WaveB
             rp->setValueNotifyingHost(norm);
     }
 
-    if (bank.customHarmonics() != p.customHarmonics)
+    if (waves != nullptr)
     {
-        bank.collectGarbage(); // frees sets retired at least two publishes ago
-        bank.publishCustom(makeCustomWaveSet(p.customHarmonics));
+        bank.collectGarbage();
+        bank.stageCustom(std::move(waves)); // the engine swaps it in once its patch fade has ended
     }
 
     chord.setIntervals(p.chordIntervals);

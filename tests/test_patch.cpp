@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdint>
 #include <random>
+#include <thread>
+#include <atomic>
 #include <vector>
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -502,6 +504,175 @@ TEST_CASE("patch load during sustained note is click-free", "[patch]")
     CHECK(maxDelta <= 1.5f * steadyMax + 0.005f);
     CHECK(proc.engine().voices().activeVoiceCount() == 0);
     CHECK(std::abs(getParam(proc, pid::fltCutoff) - 12000.0f) < 2.0f);
+}
+
+namespace
+{
+// Holds a note on Custom 1 (both oscillators, open filter) and returns the steady-state max
+// sample-to-sample delta of the last 100 ms.
+float holdCustomNote(RacsoProcessor& proc, std::vector<float>& pre)
+{
+    setParam(proc, pid::osc1Wave, 4.0f); // Custom 1
+    setParam(proc, pid::osc2Wave, 4.0f);
+    auto* cutoff = proc.apvts.getParameter(pid::fltCutoff);
+    cutoff->setValueNotifyingHost(1.0f); // fully open: table jumps would pass straight through
+    auto* volume = proc.apvts.getParameter(pid::outVolume);
+    volume->setValueNotifyingHost(1.0f);
+    juce::MidiBuffer on;
+    on.addEvent(juce::MidiMessage::noteOn(1, 48, 1.0f), 0);
+    render(proc, 24000, 64, &pre, &on);
+    float steadyMax = 0.0f, peak = 0.0f;
+    for (size_t i = pre.size() - 4800; i < pre.size(); ++i)
+    {
+        steadyMax = std::max(steadyMax, std::abs(pre[i] - pre[i - 1]));
+        peak = std::max(peak, std::abs(pre[i]));
+    }
+    // End the held phase near a waveform peak, so a swap without fade would be a large jump.
+    for (int i = 0; i < 2000 && std::abs(pre.back()) < 0.8f * peak; ++i)
+        render(proc, 1, 1, &pre);
+    return steadyMax;
+}
+
+// Polarity-inverted recipes: the worst case for a table swap under a sounding voice (the
+// waveform flips sign, so an unfaded swap jumps by twice the instantaneous value).
+CustomWaveSet::Harmonics invertedRecipes(CustomWaveSet::Harmonics h)
+{
+    for (auto& slot : h)
+        for (auto& v : slot)
+            v = -v;
+    return h;
+}
+} // namespace
+
+TEST_CASE("patch load with different custom waves is click-free", "[patch]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    proc.prepareToPlay(48000.0, 64);
+
+    std::vector<float> pre;
+    const float steadyMax = holdCustomNote(proc, pre);
+    REQUIRE(proc.engine().voices().activeVoiceCount() > 0);
+    const auto oldRecipes = proc.waveBank().custom()->harmonics;
+
+    // Same parameters, only the custom wave recipes differ.
+    Patch other = proc.capturePatch("Waves", "Lead");
+    other.customHarmonics = invertedRecipes(oldRecipes);
+    REQUIRE(other.customHarmonics != oldRecipes);
+    proc.applyPatch(other);
+    CHECK(proc.waveBank().custom()->harmonics == oldRecipes); // staged, not live
+    CHECK(proc.waveBank().customHarmonics() == other.customHarmonics);
+
+    std::vector<float> post;
+    render(proc, 64, 64, &post);
+    CHECK(proc.waveBank().custom()->harmonics == oldRecipes); // fading voices keep the old tables
+    render(proc, 480 - 64, 64, &post);
+
+    float prev = pre.back();
+    float maxDelta = 0.0f;
+    bool finite = true;
+    for (float v : post)
+    {
+        finite = finite && std::isfinite(v);
+        maxDelta = std::max(maxDelta, std::abs(v - prev));
+        prev = v;
+    }
+    INFO("steady-state max delta " << steadyMax << ", transition max delta " << maxDelta);
+    CHECK(finite);
+    CHECK(maxDelta < 0.1f);
+    CHECK(maxDelta <= 1.5f * steadyMax + 0.005f);
+    CHECK(proc.engine().voices().activeVoiceCount() == 0);
+    CHECK(proc.waveBank().custom()->harmonics == other.customHarmonics); // live after the fade
+    proc.waveBank().collectGarbage();
+    CHECK(proc.waveBank().ownedSetCount() == 1);
+}
+
+TEST_CASE("rapid patch loads inside one audio block never free a set in use", "[patch]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    proc.prepareToPlay(48000.0, 64);
+    render(proc, 256, 64);
+    auto& bank = proc.waveBank();
+
+    // Simulate the audio thread being inside a block that holds the live set.
+    bank.beginAudioBlock();
+    const CustomWaveSet* held = bank.custom();
+    const auto heldRecipes = held->harmonics;
+    const int before = CustomWaveSet::liveCount();
+    Patch p = proc.capturePatch("p", "User");
+    for (int i = 0; i < 3; ++i)
+    {
+        p.customHarmonics[0][0] = 0.1f * static_cast<float>(i + 1);
+        proc.applyPatch(p); // builds, collects, stages
+        bank.collectGarbage();
+    }
+    CHECK(held->harmonics == heldRecipes); // still allocated and intact
+    CHECK(bank.custom() == held);          // nothing went live behind the block's back
+    CHECK(CustomWaveSet::liveCount() >= before + 1);
+    bank.endAudioBlock();
+
+    render(proc, 64 * 8, 64); // fade runs, then the newest staged set is committed
+    CHECK(bank.custom()->harmonics[0][0] == 0.3f);
+    bank.collectGarbage();
+    CHECK(bank.ownedSetCount() == 1);
+}
+
+TEST_CASE("patch loads from another thread while audio renders stay safe", "[patch]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    proc.prepareToPlay(48000.0, 64);
+    std::vector<float> pre;
+    holdCustomNote(proc, pre);
+
+    std::atomic<bool> stop { false };
+    std::atomic<bool> allFinite { true };
+    std::atomic<int> blocks { 0 };
+    std::thread audio([&] {
+        juce::AudioBuffer<float> buf(2, 64);
+        juce::MidiBuffer midi;
+        int k = 0;
+        while (!stop.load())
+        {
+            midi.clear();
+            if (++k % 50 == 0) // keep notes coming so custom-wave voices exist across swaps
+                midi.addEvent(juce::MidiMessage::noteOn(1, 40 + (k / 50) % 24, 0.8f), 0);
+            proc.processBlock(buf, midi);
+            for (int i = 0; i < 64; ++i)
+                if (!std::isfinite(buf.getSample(0, i)) || std::abs(buf.getSample(0, i)) > 4.0f)
+                    allFinite.store(false);
+            blocks.fetch_add(1);
+        }
+    });
+
+    std::mt19937 rng(3u);
+    std::uniform_real_distribution<float> u(0.0f, 1.0f);
+    Patch p = proc.capturePatch("p", "User");
+    for (int i = 0; i < 40; ++i)
+    {
+        for (auto& slot : p.customHarmonics)
+            for (auto& h : slot)
+                h = u(rng);
+        proc.applyPatch(p);
+        proc.waveBank().collectGarbage();
+        if (i % 3 == 0)
+            std::this_thread::yield();
+    }
+    const auto last = p.customHarmonics;
+    const int target = blocks.load() + 20;
+    while (blocks.load() < target)
+        std::this_thread::yield();
+    stop.store(true);
+    audio.join();
+
+    CHECK(allFinite.load());
+    CHECK(proc.waveBank().custom()->harmonics == last);
+    proc.waveBank().collectGarbage();
+    CHECK(proc.waveBank().ownedSetCount() == 1);
 }
 
 TEST_CASE("settings persist typed values", "[patch][settings]")
