@@ -282,13 +282,12 @@ double lp24LimiterErrorDb(double res, double freq, double amp, double sr)
     LinearSvf r1, r2;
     r1.set(cutoff, stageResOf(res), sr);
     r2.set(cutoff, stageResOf(res), sr);
-    const double norm = 1.0 / std::tanh(1.0); // drive 0 dB: g = 1
     const int n = static_cast<int>(sr * 0.5);
     double errSq = 0.0, refSq = 0.0;
     for (int i = 0; i < n; ++i)
     {
         const float x = static_cast<float>(amp * std::sin(2.0 * kPi * freq * i / sr));
-        const double ref = r2.lp(r1.lp(std::tanh(static_cast<double>(x)) * norm));
+        const double ref = r2.lp(r1.lp(static_cast<double>(x))); // drive 0 dB: linear input
         const double y = DualFilterTestAccess::processRaw(f, x);
         errSq += (y - ref) * (y - ref);
         refSq += ref * ref;
@@ -384,4 +383,21 @@ TEST_CASE("state limiter engages at high resonance on full-scale input", "[filte
     INFO("res 0.9 @1 kHz: 0 dBFS deviation " << loud << " dB, -26 dBFS deviation " << quiet << " dB");
     REQUIRE(loud > -30.0);
     REQUIRE(quiet < -40.0);
+}
+
+TEST_CASE("drive 0 dB is a clean unity-gain input and drive stays continuous", "[filter]")
+{
+    juce::ScopedNoDenormals noDenormals;
+    constexpr double sr = 96000.0;
+    // Previously tanh(x)/tanh(1) at 0 dB added ~+2.4 dB at low level; now 0 dB is linear and the
+    // tanh curve fades in over 0..1 dB, so the gain moves smoothly with the knob.
+    const double g0 = dualGainDb(FilterMode::LP24, 10000.0f, 0.0f, 0.0f, 0.0f, 200.0, sr);
+    const double gHalf = dualGainDb(FilterMode::LP24, 10000.0f, 0.0f, 0.0f, 0.5f, 200.0, sr);
+    const double g1 = dualGainDb(FilterMode::LP24, 10000.0f, 0.0f, 0.0f, 1.0f, 200.0, sr);
+    const double g1p = dualGainDb(FilterMode::LP24, 10000.0f, 0.0f, 0.0f, 1.01f, 200.0, sr);
+    INFO("gain at drive 0 / 0.5 / 1 / 1.01 dB: " << g0 << " / " << gHalf << " / " << g1 << " / " << g1p);
+    REQUIRE(std::abs(g0) < 0.01);
+    REQUIRE(gHalf > g0);
+    REQUIRE(gHalf < g1);
+    REQUIRE(std::abs(g1p - g1) < 0.05);
 }

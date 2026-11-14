@@ -14,6 +14,9 @@ namespace racso
 //   LP12  : single SVF at cutoff        (sep ignored)
 // Input drive: y = tanh(g x) / tanh(g), g = dB->gain(drive), applied before the filters
 // (the tanh(g) divisor keeps peak level roughly constant: auto gain compensation).
+// At drive 0 dB the input path is exactly linear (y = x): tanh(x)/tanh(1) alone would add
+// ~+2.4 dB and some colour there. Over 0..1 dB the input crossfades from x to the tanh curve,
+// so the drive control stays continuous.
 //
 // Resonance: in the two-stage modes each stage gets stageRes(res) = 0.85 res + 0.15 res^6,
 // i.e. 0.85x over most of the range (two resonating stages stay audible but bounded) but
@@ -38,7 +41,7 @@ private:
     Svf s1, s2;
     FilterMode mode = FilterMode::LP24;
     double sr = 48000.0;
-    float driveGain = 1.0f, driveNorm = 1.0f, lastDriveDb = -1.0f;
+    float driveGain = 1.0f, driveNorm = 1.0f, driveMix = 0.0f, lastDriveDb = -1.0f;
 };
 
 } // namespace racso

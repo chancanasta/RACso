@@ -11,6 +11,7 @@ namespace
 constexpr float kOutputKnee = 1.0f;
 constexpr float kOutputRange = 2.0f; // softLimit asymptote = 1 + 2 = 3
 constexpr float kMaxDriveDb = 24.0f;
+constexpr float kDriveFadeDb = 1.0f; // linear -> tanh crossfade range (0 dB is exactly linear)
 } // namespace
 
 void DualFilter::prepare(double sampleRate)
@@ -36,6 +37,7 @@ void DualFilter::set(FilterMode m, float cutoffHz, float res01, float sepOct, fl
         const float db = std::clamp(driveDb, 0.0f, kMaxDriveDb);
         driveGain = std::pow(10.0f, db / 20.0f);
         driveNorm = 1.0f / std::tanh(driveGain);
+        driveMix = std::min(db / kDriveFadeDb, 1.0f);
     }
 
     const float res = std::clamp(res01, 0.0f, 1.0f);
@@ -69,7 +71,9 @@ float DualFilter::process(float x)
 
 float DualFilter::processRaw(float x)
 {
-    const float in = std::tanh(driveGain * x) * driveNorm;
+    float in = x;
+    if (driveMix > 0.0f)
+        in += (std::tanh(driveGain * x) * driveNorm - x) * driveMix;
     float y = 0.0f;
     switch (mode)
     {

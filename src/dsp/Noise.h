@@ -13,6 +13,14 @@ class Noise
 public:
     void setType(NoiseType t) noexcept { type_ = t; }
 
+    // Restarts the generator from `seed` (0 is replaced by a fixed non-zero seed) and clears the
+    // pink filter state. Pass a well-mixed value: xorshift's first outputs track small seeds.
+    void seed(uint32_t s) noexcept
+    {
+        state_ = s != 0 ? s : 0x9E3779B9u;
+        b0_ = b1_ = b2_ = 0.f;
+    }
+
     float process() noexcept
     {
         const float white = nextWhite();

@@ -3,11 +3,14 @@ add_library(racso_dsp STATIC
     DualFilter.h
     Envelope.cpp
     Envelope.h
+    HalfBand.cpp
+    HalfBand.h
     Engine.cpp
     Engine.h
     Choices.h
     Lfo.cpp
     Lfo.h
+    ModTypes.h
     Noise.h
     Oscillator.cpp
     Oscillator.h
@@ -15,6 +18,8 @@ add_library(racso_dsp STATIC
     Params.h
     Svf.h
     Tempo.h
+    Voice.cpp
+    Voice.h
     WaveBank.cpp
     WaveBank.h
     WaveTable.cpp
