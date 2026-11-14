@@ -22,11 +22,8 @@ juce_add_plugin(RACso
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
 target_sources(RACso PRIVATE ${RACSO_PROCESSOR_SOURCES} ${RACSO_EDITOR_SOURCES})
-target_include_directories(RACso PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
-
-target_compile_definitions(RACso PUBLIC
-    ${RACSO_JUCE_DEFINITIONS}
-    JUCE_DISPLAY_SPLASH_SCREEN=0)
+target_compile_definitions(RACso PRIVATE
+    ${RACSO_JUCE_DEFINITIONS})
 
 target_link_libraries(RACso
     PRIVATE
@@ -36,4 +33,6 @@ target_link_libraries(RACso
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags)
-racso_apply_flags(RACso)
+# The plugin target compiles its own copy of the JUCE module / plugin-client sources, so the
+# own-code flags go on RACso's source files only, never target-wide.
+racso_apply_source_flags(${RACSO_PROCESSOR_SOURCES} ${RACSO_EDITOR_SOURCES})

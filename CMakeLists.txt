@@ -25,11 +25,20 @@ FetchContent_Declare(Catch2
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE Catch2)
 
-# Warning / codegen flags for RACso's own targets only (never JUCE or Catch2).
+# Warning / codegen flags for RACso's own code only (never JUCE or Catch2 sources).
+set(RACSO_OWN_COMPILE_OPTIONS "")
+if(MSVC)
+    set(RACSO_OWN_COMPILE_OPTIONS /W4 /permissive- /fp:fast)
+endif()
+
+# Target-wide: only for targets that contain no JUCE module sources (racso_dsp, racso_tests).
 function(racso_apply_flags target)
-    if(MSVC)
-        target_compile_options(${target} PRIVATE /W4 /permissive- /fp:fast)
-    endif()
+    target_compile_options(${target} PRIVATE ${RACSO_OWN_COMPILE_OPTIONS})
+endfunction()
+
+# Per-source: for targets that must compile JUCE code themselves (the juce_add_plugin target).
+function(racso_apply_source_flags)
+    set_source_files_properties(${ARGN} PROPERTIES COMPILE_OPTIONS "${RACSO_OWN_COMPILE_OPTIONS}")
 endfunction()
 
 # Definitions every target that compiles JUCE module code must agree on.
@@ -40,6 +49,7 @@ set(RACSO_JUCE_DEFINITIONS
 
 enable_testing()
 
+add_subdirectory(src/juce)
 add_subdirectory(src/dsp)
 add_subdirectory(src/plugin)
 add_subdirectory(tests)
