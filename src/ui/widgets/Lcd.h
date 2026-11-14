@@ -1,0 +1,33 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+namespace racso
+{
+// Green two-line LCD. Normally shows the patch ("P01  INIT PATCH" + category); showValue()
+// shows a control's name and value and reverts to the patch 1.5 s after the last call.
+class Lcd : public juce::Component, private juce::Timer
+{
+public:
+    Lcd();
+
+    // index: 0-based preset index (shown 1-based as "P01"); < 0 shows "---".
+    void showPatch(const juce::String& name, int index, const juce::String& detail = {});
+    void showValue(const juce::String& name, const juce::String& value);
+    void revertNow(); // back to the patch display (the timer calls this)
+
+    bool isShowingValue() const noexcept { return showingValue_; }
+    juce::String line(int row) const; // the text currently displayed on row 0 or 1
+    static constexpr int revertDelayMs() { return 1500; }
+
+    void paint(juce::Graphics&) override;
+
+private:
+    void timerCallback() override;
+
+    juce::String patchLine1_, patchLine2_, valueName_, valueText_;
+    bool showingValue_ = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Lcd)
+};
+} // namespace racso

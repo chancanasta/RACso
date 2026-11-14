@@ -40,14 +40,16 @@ target_compile_features(racso_plugin_core PUBLIC cxx_std_20)
 target_link_libraries(racso_plugin_core
     PUBLIC racso_dsp
     PRIVATE RacsoPresets)
+# RacsoProcessor::createEditor() is defined next to the editor in racso_ui (src/ui/CMakeLists.txt),
+# so every consumer of the processor also needs racso_ui on its link line. racso_ui links
+# racso_plugin_core in turn; CMake permits this cycle between static libraries.
+target_link_libraries(racso_plugin_core INTERFACE racso_ui)
 racso_apply_flags(racso_plugin_core)
 
 # ---------------------------------------------------------------------------------------------
-# The plugin: a thin wrapper providing createPluginFilter() and the editor.
+# The plugin: a thin wrapper providing createPluginFilter(). The editor lives in racso_ui.
 set(RACSO_PLUGIN_SOURCES
-    PluginEntry.cpp
-    PluginEditor.cpp
-    PluginEditor.h)
+    PluginEntry.cpp)
 
 juce_add_plugin(RACso
     COMPANY_NAME "RACso Audio"
@@ -67,14 +69,15 @@ target_compile_definitions(RACso PRIVATE
     ${RACSO_JUCE_DEFINITIONS})
 
 # JUCE note: juce_add_plugin compiles its own copy of the JUCE modules (incl. the plugin client
-# and juce_audio_devices / juce_audio_utils, which racso_juce does not build). racso_plugin_core
-# -> racso_dsp -> racso_juce also brings racso_juce.lib onto the link line, but RACso's shared
+# and juce_audio_devices / juce_audio_utils, which racso_juce does not build). racso_plugin_core /
+# racso_ui -> racso_dsp -> racso_juce also bring racso_juce.lib onto the link line, but RACso's shared
 # code library precedes it there and already defines every JUCE symbol, so no racso_juce object
 # is pulled in (the same arrangement racso_dsp has used since Task 1). Both compiles use the same
 # configuration-dependent JUCE settings, so the class layouts agree.
 target_link_libraries(RACso
     PRIVATE
         racso_plugin_core
+        racso_ui
         juce::juce_audio_utils
         juce::juce_gui_basics
     PUBLIC

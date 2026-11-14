@@ -119,10 +119,6 @@ void RacsoProcessor::timerCallback()
     engine_.waveBank().collectGarbage(); // frees wave sets the audio thread can no longer reach
 }
 
-juce::AudioProcessorEditor* RacsoProcessor::createEditor()
-{
-    // Temporary until the custom UI lands: JUCE's generic parameter editor.
-    return new juce::GenericAudioProcessorEditor(*this);
-}
+// RacsoProcessor::createEditor() is defined in PluginEditor.cpp (racso_ui).
 
 } // namespace racso
