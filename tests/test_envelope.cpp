@@ -304,3 +304,93 @@ TEST_CASE("mod envelope AR holds until note off", "[envelope]")
     CHECK(v == 0.0f);
     CHECK_FALSE(env.active());
 }
+
+TEST_CASE("long decay and release complete at high sample rates", "[envelope]")
+{
+    // Per-sample steps near the end of a long segment fall below float precision at 192 kHz.
+    for (const double rate : {96000.0, 192000.0})
+    {
+        for (const float sustain : {0.0f, 0.5f, 0.9f})
+        {
+            INFO("rate " << rate << " sustain " << sustain);
+            Envelope env;
+            env.prepare(rate);
+            const EnvParams p = params(0.0f, 0.001f, 20.0f, sustain, 20.0f);
+            env.noteOn();
+            const int64_t n = static_cast<int64_t>(rate * 21.0); // stated 20 s plus margin
+            for (int64_t i = 0; i < n; ++i)
+                env.process(p);
+            CHECK(env.stage() == Envelope::Sustain);
+            CHECK(env.level() == sustain);
+
+            env.noteOff();
+            for (int64_t i = 0; i < n; ++i)
+                env.process(p);
+            CHECK_FALSE(env.active());
+        }
+    }
+}
+
+TEST_CASE("retrigger of an active envelope at zero level skips delay", "[envelope]")
+{
+    Envelope env;
+    env.prepare(kRate);
+    const EnvParams p = params(0.5f, 0.2f, 0.05f, 0.0f, 0.3f);
+
+    // Sustain stage with sustain = 0: active, level 0.
+    env.noteOn();
+    for (int i = 0; i < samples(0.5 + 0.2 + 0.5); ++i)
+        env.process(p);
+    REQUIRE(env.stage() == Envelope::Sustain);
+    REQUIRE(env.level() == 0.0f);
+    env.noteOn();
+    CHECK(env.stage() == Envelope::Attack);
+    env.process(p);
+    CHECK(env.level() > 0.0f); // rising immediately, not held at 0 for the delay
+
+    // Early in a long attack (level still tiny).
+    Envelope env2;
+    env2.prepare(kRate);
+    env2.noteOn();
+    for (int i = 0; i < samples(0.5) + 5; ++i)
+        env2.process(p);
+    REQUIRE(env2.stage() == Envelope::Attack);
+    env2.noteOn();
+    CHECK(env2.stage() == Envelope::Attack);
+
+    // Retrigger during Delay restarts the delay rather than skipping it.
+    Envelope env3;
+    env3.prepare(kRate);
+    env3.noteOn();
+    env3.process(p);
+    env3.noteOn();
+    CHECK(env3.stage() == Envelope::Delay);
+}
+
+TEST_CASE("mod envelope gate does not depend on process ordering", "[envelope]")
+{
+    ModEnvelope env;
+    env.prepare(kRate);
+    // noteOn and noteOff before any process() call with AR mode.
+    env.noteOn();
+    env.noteOff();
+    float peak = 0.0f;
+    for (int i = 0; i < samples(0.5); ++i)
+        peak = std::max(peak, env.process(0.01f, 0.05f, ModEnvMode::AR));
+    CHECK_FALSE(env.active()); // released: must not stick at 1.0
+    CHECK(env.level() == 0.0f);
+    CHECK(peak < 1.0f);
+
+    // Same for a note held across a switch into AR on the first process call.
+    ModEnvelope env2;
+    env2.prepare(kRate);
+    env2.noteOn();
+    float v = 0.0f;
+    for (int i = 0; i < samples(0.5); ++i)
+        v = env2.process(0.01f, 0.05f, ModEnvMode::AR);
+    CHECK(v == 1.0f);
+    env2.noteOff();
+    for (int i = 0; i < samples(0.5); ++i)
+        env2.process(0.01f, 0.05f, ModEnvMode::AR);
+    CHECK_FALSE(env2.active());
+}
