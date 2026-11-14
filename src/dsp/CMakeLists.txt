@@ -4,7 +4,14 @@ add_library(racso_dsp STATIC
     ChordMemory.cpp
     ChordMemory.h
     HostTransport.h
+    fx/Chorus.cpp
+    fx/Chorus.h
+    fx/FdnReverb.cpp
+    fx/FdnReverb.h
+    fx/FxCommon.h
     fx/FxParams.h
+    fx/StereoDelay.cpp
+    fx/StereoDelay.h
     Limiter.h
     ModMatrix.cpp
     ModMatrix.h

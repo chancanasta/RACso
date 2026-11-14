@@ -15,6 +15,10 @@
 #include "dsp/ModMatrix.h"
 #include "dsp/ParamSnapshot.h"
 #include "dsp/Voice.h"
+#include "dsp/fx/Chorus.h"
+#include "dsp/fx/FdnReverb.h"
+#include "dsp/fx/FxCommon.h"
+#include "dsp/fx/StereoDelay.h"
 
 namespace racso
 {
@@ -38,12 +42,16 @@ class WaveBank;
 // the sub-block. While the arp is on, the sustain pedal acts as an arp hold instead of reaching
 // the voices. Toggling the arp hands held keys over without stuck or lost notes.
 //
-// The FX hook is a no-op until Task 11. The globally computed FX mod offsets are available
-// through globalMod().
+// FX: chorus -> stereo delay -> FDN reverb run on the stereo voice sum, before the master volume
+// and the safety limiter. The globally computed FX mix offsets (mod matrix + macros) are passed to
+// the effects as `mixOffset`. Synced delay times resolve with the host BPM while the host plays,
+// else tempo.internal (same rule as the LFOs). The delay's ducking envelope follows the dry voice
+// sum (10 ms / 250 ms). Each effect crossfades over 10 ms when toggled and is cleared once fully
+// off. The globally computed FX mod offsets are also available through globalMod().
 //
 // Threading: the constructor allocates (wave bank, 64-voice manager on the heap); prepare() may
-// be called again at any time from the message thread (not concurrently with process()) and
-// does not allocate; process() is allocation- and lock-free.
+// be called again at any time from the message thread (not concurrently with process()); it
+// allocates the FX delay buffers for the given sample rate; process() is allocation- and lock-free.
 class Engine
 {
 public:
@@ -105,6 +113,11 @@ private:
     std::unique_ptr<VoiceManager> vm_;
     ModMatrix matrix_;
     SafetyLimiter limiter_;
+    Chorus chorus_;
+    StereoDelay delay_;
+    FdnReverb reverb_;
+    fx::EnvelopeFollower duckEnv_;
+    DelayParams delayRes_; // delay settings with tempo-synced times resolved to seconds
     Lfo globalLfo_[2];
     float globalLfoVal_[2] = { 0.0f, 0.0f };
     float globalSrc_[static_cast<int>(ModSrc::Count)] = {};

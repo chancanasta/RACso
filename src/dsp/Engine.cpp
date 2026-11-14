@@ -41,7 +41,7 @@ Engine::~Engine() = default;
 
 void Engine::prepare(double sampleRate, int maxBlock)
 {
-    juce::ignoreUnused(maxBlock); // any block size works: rendering runs in <= kSubBlock pieces
+    // Any block size works: rendering runs in <= kSubBlock pieces (maxBlock is only forwarded).
     sampleRate_ = sampleRate;
     vm_->prepare(sampleRate, bank_.get());
     for (int i = 0; i < 2; ++i)
@@ -51,6 +51,10 @@ void Engine::prepare(double sampleRate, int maxBlock)
         globalLfoVal_[i] = 0.0f;
     }
     limiter_.prepare(sampleRate);
+    chorus_.prepare(sampleRate, maxBlock);
+    delay_.prepare(sampleRate, maxBlock);
+    reverb_.prepare(sampleRate, maxBlock);
+    duckEnv_.prepare(sampleRate);
     resetSmoothers();
     arp_.prepare(sampleRate);
     arp_.reset();
@@ -153,6 +157,14 @@ void Engine::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, c
     for (int i = 0; i < 2; ++i)
         vp_.lfo[i].hz = s.lfoSync[i] ? syncedHz(bpm, s.lfoDiv[i]) : s.lfoRateHz[i];
     vp_.fenv.repeatHz = s.fenvRepeatSync ? syncedHz(bpm, s.fenvRepeatDiv) : s.fenvRepeatRateHz;
+    delayRes_ = s.fx.delay;
+    if (delayRes_.sync)
+    {
+        const double beat = 60.0 / std::max(bpm, 1.0);
+        delayRes_.timeL = static_cast<float>(beat * divisionBeats(delayRes_.divL));
+        delayRes_.timeR = static_cast<float>(beat * divisionBeats(delayRes_.divR));
+        delayRes_.sync = false;
+    }
     slots_ = s.slots;
     macros_ = s.macros;
 
@@ -285,6 +297,12 @@ void Engine::renderSubBlock(float* outL, float* outR, int n, const ParamSnapshot
     }
     if (done < n)
         vm_->render(l + done, r + done, n - done, vp_, globalLfoVal_);
+
+    // Effects on the stereo sum; the ducker follows the dry voice sum.
+    const float duck = duckEnv_.process(l, r, n);
+    chorus_.process(l, r, n, s.fx.chorus, globalMod_.chorusMix);
+    delay_.process(l, r, n, delayRes_, globalMod_.delayMix, duck);
+    reverb_.process(l, r, n, s.fx.reverb, globalMod_.reverbMix);
 
     // Output stage: master volume (per-sample smoothed), then the safety limiter.
     for (int i = 0; i < n; ++i)
