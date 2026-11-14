@@ -4,7 +4,11 @@ add_library(racso_dsp STATIC
     Choices.h
     Params.cpp
     Params.h
-    Tempo.h)
+    Tempo.h
+    WaveBank.cpp
+    WaveBank.h
+    WaveTable.cpp
+    WaveTable.h)
 
 target_include_directories(racso_dsp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_features(racso_dsp PUBLIC cxx_std_20)
