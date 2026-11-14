@@ -253,7 +253,7 @@ bool KeyboardStrip::keyStateChanged(bool)
     // Key-up events are not delivered individually: poll the held keys.
     std::vector<juce::juce_wchar> up;
     for (const auto& [key, note] : qwertyHeld_)
-        if (!juce::KeyPress(static_cast<int>(key)).isCurrentlyDown())
+        if (!keyIsDown(static_cast<int>(key)))
             up.push_back(key);
     for (const auto key : up)
         qwertyKeyUp(key);

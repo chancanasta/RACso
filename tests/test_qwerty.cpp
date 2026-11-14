@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <vector>
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -229,4 +230,45 @@ TEST_CASE("the strip only takes keyboard focus in the standalone app", "[qwerty]
     // the host keeps its keys.
     CHECK_FALSE(juce::JUCEApplicationBase::isStandaloneApp());
     CHECK_FALSE(strip.getWantsKeyboardFocus());
+}
+
+TEST_CASE("qwerty key-up polling releases only keys that are physically up", "[qwerty]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    KeyboardStrip strip(proc);
+    auto& state = proc.keyboardState();
+
+    std::vector<int> down; // key codes the fake keyboard reports as physically down
+    strip.keyIsDown = [&down](int code) { return std::find(down.begin(), down.end(), code) != down.end(); };
+
+    strip.qwertyKeyDown('a');
+    strip.qwertyKeyDown('d');
+    down = { 'a', 'd' };
+    CHECK_FALSE(strip.keyStateChanged(true)); // both still held (e.g. a modifier was pressed: the poll is
+                                              // modifier-agnostic, it only asks about the keys themselves)
+    CHECK(state.isNoteOnForChannels(0xFFFF, 60));
+    CHECK(state.isNoteOnForChannels(0xFFFF, 64));
+
+    down = { 'd' }; // A released
+    CHECK(strip.keyStateChanged(false));
+    CHECK_FALSE(state.isNoteOnForChannels(0xFFFF, 60));
+    CHECK(state.isNoteOnForChannels(0xFFFF, 64));
+
+    down.clear(); // D released; nothing physically down
+    CHECK(strip.keyStateChanged(false));
+    CHECK_FALSE(anyNoteHeld(state));
+    CHECK_FALSE(strip.keyStateChanged(false)); // nothing left to release
+
+    // Octave / velocity keys are tracked the same way (a repeat is not a new press until released).
+    strip.qwertyKeyDown('x');
+    down = { 'x' };
+    strip.keyStateChanged(true);
+    strip.qwertyKeyDown('x');
+    CHECK(strip.qwertyBaseNote() == 72);
+    down.clear();
+    strip.keyStateChanged(false);
+    strip.qwertyKeyDown('x');
+    CHECK(strip.qwertyBaseNote() == 84);
 }

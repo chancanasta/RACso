@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 
@@ -54,6 +55,9 @@ public:
 
     bool keyPressed(const juce::KeyPress&) override;
     bool keyStateChanged(bool isKeyDown) override;
+    // Whether a key (character / key code) is physically down right now; ignores Shift / Ctrl / Alt.
+    // Defaults to juce::KeyPress::isKeyCurrentlyDown; tests replace it.
+    std::function<bool(int keyCode)> keyIsDown = [](int keyCode) { return juce::KeyPress::isKeyCurrentlyDown(keyCode); };
     void focusLost(FocusChangeType) override;
 
 private:

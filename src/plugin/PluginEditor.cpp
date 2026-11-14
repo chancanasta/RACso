@@ -480,7 +480,12 @@ juce::PopupMenu RacsoEditor::createMainMenu()
     if (juce::JUCEApplicationBase::isStandaloneApp() && audioSettingsHandler)
     {
         menu.addSeparator();
-        menu.addItem("Audio/MIDI Settings...", [] { audioSettingsHandler(); });
+        menu.addItem("Audio/MIDI Settings...",
+                     []
+                     {
+                         if (audioSettingsHandler)
+                             audioSettingsHandler();
+                     });
     }
     return menu;
 }
