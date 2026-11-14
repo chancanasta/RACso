@@ -37,7 +37,8 @@ class WaveBank
 {
 public:
     // The saw / triangle / sine tables are built once per process (thread-safe function-local
-    // static) and shared by all WaveBank instances.
+    // static) and shared by all WaveBank instances. The constructor also publishes the default
+    // custom set (defaultCustomHarmonics()), which counts as the first publish.
     WaveBank();
     ~WaveBank();
     WaveBank(const WaveBank&) = delete;
@@ -47,7 +48,7 @@ public:
     const WaveTable& triangle() const;
     const WaveTable& sine() const;
 
-    // Audio thread: acquire-load of the live set; nullptr until the first publishCustom().
+    // Audio thread: acquire-load of the live set; never null (the constructor publishes the defaults).
     const CustomWaveSet* custom() const noexcept { return custom_.load(std::memory_order_acquire); }
 
     // Message thread only. Swaps in a new set (release). The set that was live stays

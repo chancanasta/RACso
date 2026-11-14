@@ -128,6 +128,7 @@ std::unique_ptr<CustomWaveSet> makeCustomWaveSet(const CustomWaveSet::Harmonics&
 WaveBank::WaveBank()
 {
     (void) basicTables(); // force the shared tables to exist before any audio-thread access
+    publishCustom(makeCustomWaveSet(defaultCustomHarmonics())); // custom() is never null
 }
 
 WaveBank::~WaveBank() = default;

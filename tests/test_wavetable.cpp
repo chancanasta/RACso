@@ -202,10 +202,14 @@ TEST_CASE("default custom harmonics are distinct and non-silent", "[wavetable]")
 
 TEST_CASE("publishCustom swaps atomically and old set survives one publish", "[wavetable]")
 {
-    WaveBank bank;
-    REQUIRE(bank.custom() == nullptr);
-
+    // The constructor publishes the default set, which counts as the first publish. The
+    // baseline is taken before it, so the live counts below read as before R7 (the
+    // constructor's set plays the role of the first publish's predecessor).
     const int baseline = CustomWaveSet::liveCount();
+    WaveBank bank;
+    REQUIRE(bank.custom() != nullptr);
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 1);
+
     const auto defaults = WaveBank::defaultCustomHarmonics();
 
     auto makeSet = [&](float marker)
@@ -246,7 +250,7 @@ TEST_CASE("WaveBank destroys its custom sets", "[wavetable]")
         WaveBank bank;
         bank.publishCustom(makeCustomWaveSet(WaveBank::defaultCustomHarmonics()));
         bank.publishCustom(makeCustomWaveSet(WaveBank::defaultCustomHarmonics()));
-        REQUIRE(CustomWaveSet::liveCount() == baseline + 2);
+        REQUIRE(CustomWaveSet::liveCount() == baseline + 3); // constructor's set + two publishes
     }
     REQUIRE(CustomWaveSet::liveCount() == baseline);
 }

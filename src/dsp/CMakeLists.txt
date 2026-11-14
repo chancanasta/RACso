@@ -2,6 +2,9 @@ add_library(racso_dsp STATIC
     Engine.cpp
     Engine.h
     Choices.h
+    Noise.h
+    Oscillator.cpp
+    Oscillator.h
     Params.cpp
     Params.h
     Tempo.h
