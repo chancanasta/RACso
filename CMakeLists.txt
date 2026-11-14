@@ -47,6 +47,8 @@ set(RACSO_JUCE_DEFINITIONS
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0)
 
+include(cmake/Asio.cmake) # appends JUCE_ASIO=1 and sets RACSO_ASIO_INCLUDE_DIR when the ASIO SDK is present
+
 enable_testing()
 
 add_subdirectory(src/juce)

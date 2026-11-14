@@ -134,14 +134,20 @@ bool PresetManager::load(int index)
         return false;
     apply_(*patch);
 
-    const juce::ScopedLock sl(lock_);
-    if (index < static_cast<int>(presets_.size()))
+    juce::String loadedName;
     {
-        current_ = index;
-        currentName_ = presets_[static_cast<size_t>(index)].name;
-        currentCategory_ = presets_[static_cast<size_t>(index)].category;
+        const juce::ScopedLock sl(lock_);
+        if (index < static_cast<int>(presets_.size()))
+        {
+            current_ = index;
+            currentName_ = presets_[static_cast<size_t>(index)].name;
+            currentCategory_ = presets_[static_cast<size_t>(index)].category;
+            loadedName = currentName_;
+        }
+        lastWarning_ = warning;
     }
-    lastWarning_ = warning;
+    if (onLoaded && loadedName.isNotEmpty())
+        onLoaded(loadedName);
     return true;
 }
 

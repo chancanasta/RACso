@@ -48,6 +48,13 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
 
+    // MENU contents. "Audio/MIDI Settings..." is present only when this is the standalone app
+    // (juce::JUCEApplicationBase::isStandaloneApp()) and audioSettingsHandler is set.
+    juce::PopupMenu createMainMenu();
+    // Set by the standalone app (StandaloneApp.cpp) to open its audio / MIDI settings dialog; never
+    // set in a plug-in, whose audio belongs to the host.
+    static inline std::function<void()> audioSettingsHandler;
+
     // Resizes the window to scale x the reference size and stores the scale in Settings at once.
     void setUiScale(float scale);
     float contentScale() const noexcept { return contentScale_; }

@@ -31,3 +31,8 @@ foreach(module IN LISTS RACSO_JUCE_MODULES)
 endforeach()
 
 target_link_libraries(racso_juce PRIVATE juce::juce_recommended_config_flags)
+
+# ASIO (see cmake/Asio.cmake): juce_audio_devices compiles its ASIO backend here when JUCE_ASIO=1.
+if(RACSO_ASIO_INCLUDE_DIR)
+    target_include_directories(racso_juce SYSTEM PRIVATE "${RACSO_ASIO_INCLUDE_DIR}")
+endif()

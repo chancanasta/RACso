@@ -19,7 +19,9 @@ add_executable(racso_tests
     test_harmonic_editor.cpp
     test_midilearn.cpp
     test_browser.cpp
-    test_popovers.cpp)
+    test_popovers.cpp
+    test_qwerty.cpp
+    test_standalone.cpp)
 
 target_link_libraries(racso_tests PRIVATE racso_dsp racso_plugin_core racso_ui Catch2::Catch2WithMain)
 # The hidden [.ui-snapshot] test writes its PNGs into the source tree (docs/superpowers/checks).

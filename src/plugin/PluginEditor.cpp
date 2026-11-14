@@ -457,7 +457,7 @@ void RacsoEditor::setUiScale(float scale)
     setSize(juce::roundToInt(PanelLayout::refW * scale), juce::roundToInt(PanelLayout::refH * scale));
 }
 
-void RacsoEditor::showMainMenu()
+juce::PopupMenu RacsoEditor::createMainMenu()
 {
     juce::PopupMenu sizes;
     for (const float s : kMenuScales)
@@ -475,7 +475,19 @@ void RacsoEditor::showMainMenu()
     menu.setLookAndFeel(&lnf_);
     menu.addSectionHeader("RACso");
     menu.addSubMenu("UI Size", sizes);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&content_->header.menuButton()));
+    // Standalone app only (a plug-in's audio / MIDI belong to its host): the app installs the handler
+    // that opens its audio settings dialog.
+    if (juce::JUCEApplicationBase::isStandaloneApp() && audioSettingsHandler)
+    {
+        menu.addSeparator();
+        menu.addItem("Audio/MIDI Settings...", [] { audioSettingsHandler(); });
+    }
+    return menu;
+}
+
+void RacsoEditor::showMainMenu()
+{
+    createMainMenu().showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&content_->header.menuButton()));
 }
 
 void RacsoEditor::savePreset() { dialogs_->saveCurrent(); }

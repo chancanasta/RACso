@@ -61,6 +61,9 @@ namespace racso
 //   is mapped (or captured by an armed learn) is removed from the MIDI the engine sees, so a learned
 //   CC 1 / 11 / 64 replaces the built-in handling; unmapped CCs behave as before. Mappings are saved
 //   to Settings "midiLearn" whenever they change and loaded at construction.
+// - Last patch (Task 17): PresetManager::onLoaded (message thread) writes Settings "lastPatch" after every
+//   successful preset load; the Standalone app calls restoreLastPatch() at start-up when it has no saved
+//   state (a DAW restores its own state through setStateInformation instead).
 // - The wheels are latest-value atomics (pitch bend 0..16383, CC 1 0..127); processBlock emits a
 //   bend / CC 1 event only when the value changed since the last block.
 
@@ -159,6 +162,9 @@ public:
     // Message thread: handle a program change posted by processBlock now (the timer does this
     // every ~33 ms; tests call it directly).
     void dispatchPendingProgramChange();
+    // Message thread (standalone start-up): load the preset named by Settings "lastPatch" (written on
+    // every PresetManager load), or Init when it is missing or no longer exists.
+    void restoreLastPatch();
 
     WaveBank& waveBank() noexcept { return engine_.waveBank(); }
     const WaveBank& waveBank() const noexcept { return engine_.waveBank(); }

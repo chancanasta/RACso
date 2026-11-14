@@ -33,6 +33,9 @@ public:
 
     static constexpr const char* kExtension = ".racso";
 
+    // Called (message thread, no lock held) with the preset's name after every successful load().
+    std::function<void(const juce::String& name)> onLoaded;
+
     // userFolderOverride: tests; empty -> %USERPROFILE%\Documents\RACso\Presets. Call scan() after.
     PresetManager(ApplyFn apply, CaptureFn capture, juce::File userFolderOverride = {});
 

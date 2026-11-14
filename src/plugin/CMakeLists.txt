@@ -88,3 +88,23 @@ target_link_libraries(RACso
 # The plugin target compiles JUCE module / plugin-client sources, so the own-code flags go on
 # RACso's source files only, never target-wide.
 racso_apply_source_flags(${RACSO_PLUGIN_SOURCES})
+
+# ---------------------------------------------------------------------------------------------
+# ASIO (see cmake/Asio.cmake): the shared code library compiles juce_audio_devices, whose ASIO
+# backend needs the SDK's headers; JUCE_ASIO=1 itself comes in through RACSO_JUCE_DEFINITIONS.
+if(RACSO_ASIO_INCLUDE_DIR)
+    target_include_directories(RACso SYSTEM PRIVATE "${RACSO_ASIO_INCLUDE_DIR}")
+endif()
+
+# ---------------------------------------------------------------------------------------------
+# Standalone: a custom JUCEApplication (StandaloneApp.cpp: persistence in
+# %APPDATA%\RACso\standalone.settings, last patch, MENU > Audio/MIDI Settings) instead of JUCE's
+# default one. It lives in the Standalone target only, never in the VST3.
+if(TARGET RACso_Standalone)
+    target_sources(RACso_Standalone PRIVATE StandaloneApp.cpp)
+    target_compile_definitions(RACso_Standalone PRIVATE
+        JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1
+        ${RACSO_JUCE_DEFINITIONS})
+    target_link_libraries(RACso_Standalone PRIVATE racso_plugin_core racso_ui)
+    racso_apply_source_flags(StandaloneApp.cpp)
+endif()

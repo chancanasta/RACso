@@ -32,6 +32,12 @@ RacsoProcessor::RacsoProcessor(juce::File userPresetFolderOverride, juce::File s
         settings_.set("midiLearn", midiLearn_.toTree().toXmlString());
         settings_.save();
     };
+    presets_.onLoaded = [this](const juce::String& name)
+    {
+        // Standalone start-up restores this (restoreLastPatch); a DAW restores its own state instead.
+        settings_.set("lastPatch", name);
+        settings_.save();
+    };
     keyboardState_.addListener(this);
     merged_.ensureSize(8192);
     if (juce::MessageManager::getInstanceWithoutCreating() != nullptr) // none in some headless tests
@@ -317,6 +323,16 @@ void RacsoProcessor::handleProgramChange(int program)
 {
     if (program >= 0 && program < presets_.size())
         presets_.load(program);
+}
+
+void RacsoProcessor::restoreLastPatch()
+{
+    const auto name = settings_.get("lastPatch", juce::String()).toString();
+    int index = name.isNotEmpty() ? presets_.indexOf(name) : -1;
+    if (index < 0)
+        index = presets_.indexOf("Init");
+    if (index >= 0)
+        presets_.load(index);
 }
 
 void RacsoProcessor::dispatchPendingProgramChange()
