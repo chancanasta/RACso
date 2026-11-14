@@ -20,6 +20,8 @@ add_library(racso_dsp STATIC
     Tempo.h
     Voice.cpp
     Voice.h
+    VoiceManager.cpp
+    VoiceManager.h
     WaveBank.cpp
     WaveBank.h
     WaveTable.cpp

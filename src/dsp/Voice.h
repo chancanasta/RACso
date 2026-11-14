@@ -95,8 +95,28 @@ public:
     void setTargetPitch(float semis, float glideSeconds, GlideType type);
 
     // Duo mode: sets oscillator `osc` (0/1) to its own pitch, replacing the voice pitch for that
-    // oscillator until the next start()/setTargetPitch(). Immediate (no glide).
-    void setOscPitch(int osc, float semis);
+    // oscillator until the next start()/setTargetPitch(). Glides like setTargetPitch (from the
+    // oscillator's current pitch, or the voice pitch when it was not overridden yet);
+    // glideSeconds <= 0 jumps. While overridden, keytrack follows the mean of the two oscillator
+    // pitches.
+    void setOscPitch(int osc, float semis, float glideSeconds = 0.0f, GlideType type = GlideType::Time);
+
+    // Static pan added to VoiceParams.pan (-1..1 total, clamped): the voice manager's per-voice
+    // unison spread / pan mode. Survives start().
+    void setPanOffset(float pan) noexcept { panOffset_ = pan; }
+
+    // Gives this voice its own LFO random sequence (call after prepare()): free-running LFOs
+    // (retrig off) keep their sequence across notes, so voices would otherwise share one.
+    void setLfoSeed(uint32_t seed) noexcept;
+
+    // Current glided pitch (semitones, latest control tick) and the pitch oscillator `osc`
+    // (0/1) is playing at before its offsets (the voice pitch unless setOscPitch() overrode it).
+    float currentPitch() const noexcept { return static_cast<float>(pitch_); }
+    float oscPitch(int osc) const noexcept
+    {
+        const int i = osc != 0 ? 1 : 0;
+        return static_cast<float>(oscOverride_[i] ? oscCur_[i] : pitch_);
+    }
 
     void release();
     void steal(); // 3 ms linear fade, then idle
@@ -149,7 +169,8 @@ private:
     // Pitch state (semitones).
     double pitch_ = 60.0, targetPitch_ = 60.0, glideStep_ = 0.0;
     bool oscOverride_[2] = { false, false };
-    float oscPitch_[2] = { 60.0f, 60.0f };
+    double oscCur_[2] = { 60.0, 60.0 }, oscTarget_[2] = { 60.0, 60.0 }, oscStep_[2] = { 0.0, 0.0 };
+    float panOffset_ = 0.0f;
 
     // Values computed at the control tick.
     EnvParams aenvParams_;

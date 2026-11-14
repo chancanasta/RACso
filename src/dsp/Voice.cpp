@@ -139,11 +139,30 @@ void Voice::setTargetPitch(float semis, float glideSeconds, GlideType type)
     glideStep_ = dist / ticks;
 }
 
-void Voice::setOscPitch(int osc, float semis)
+void Voice::setOscPitch(int osc, float semis, float glideSeconds, GlideType type)
 {
     const int i = std::clamp(osc, 0, 1);
+    const double from = oscOverride_[i] ? oscCur_[i] : pitch_;
     oscOverride_[i] = true;
-    oscPitch_[i] = semis;
+    oscTarget_[i] = semis;
+    const double dist = static_cast<double>(semis) - from;
+    const double seconds = type == GlideType::Rate ? static_cast<double>(glideSeconds) * std::abs(dist) / 12.0
+                                                   : static_cast<double>(glideSeconds);
+    const double ticks = seconds * ctrlRate_;
+    if (glideSeconds <= 0.0f || ticks < 1.0)
+    {
+        oscCur_[i] = oscTarget_[i];
+        oscStep_[i] = 0.0;
+        return;
+    }
+    oscCur_[i] = from;
+    oscStep_[i] = dist / ticks;
+}
+
+void Voice::setLfoSeed(uint32_t seed) noexcept
+{
+    for (int i = 0; i < 2; ++i)
+        lfo_[i].reset(mix32(seed * 2u + static_cast<uint32_t>(i) + 0xA5A5u));
 }
 
 void Voice::release()
@@ -168,6 +187,19 @@ void Voice::controlTick(const VoiceParams& p, const float* globalLfo) noexcept
         {
             pitch_ = targetPitch_;
             glideStep_ = 0.0;
+        }
+    }
+
+    for (int i = 0; i < 2; ++i)
+    {
+        if (oscOverride_[i] && oscStep_[i] != 0.0)
+        {
+            oscCur_[i] += oscStep_[i];
+            if ((oscStep_[i] > 0.0 && oscCur_[i] >= oscTarget_[i]) || (oscStep_[i] < 0.0 && oscCur_[i] <= oscTarget_[i]))
+            {
+                oscCur_[i] = oscTarget_[i];
+                oscStep_[i] = 0.0;
+            }
         }
     }
 
@@ -205,8 +237,9 @@ void Voice::controlTick(const VoiceParams& p, const float* globalLfo) noexcept
 
     // Oscillator pitch.
     const float common = p.bend + p.fenvToPitch * fenvVal_ + p.lfoToPitch[0] * lfoVal_[0] + p.lfoToPitch[1] * lfoVal_[1];
-    const double base0 = oscOverride_[0] ? static_cast<double>(oscPitch_[0]) : pitch_;
-    const double base1 = oscOverride_[1] ? static_cast<double>(oscPitch_[1]) : pitch_;
+    const double base0 = oscOverride_[0] ? oscCur_[0] : pitch_;
+    const double base1 = oscOverride_[1] ? oscCur_[1] : pitch_;
+    const double keyPitch = (oscOverride_[0] || oscOverride_[1]) ? 0.5 * (base0 + base1) : pitch_;
     const double off2 = 12.0 * p.osc2Octave + p.osc2Semi + 0.01 * p.osc2FineCents;
     const double semis0 = base0 + common + 24.0 * mod(p, ModDst::Osc1Pitch);
     const double semis1 = base1 + off2 + common + 24.0 * mod(p, ModDst::Osc2Pitch);
@@ -231,7 +264,7 @@ void Voice::controlTick(const VoiceParams& p, const float* globalLfo) noexcept
 
     // Filter.
     const float velEnv = 1.0f - clamp01(p.velEnvAmt) * (1.0f - v);
-    const float cutOct = p.keytrack * static_cast<float>(pitch_ - 60.0) / 12.0f
+    const float cutOct = p.keytrack * static_cast<float>(keyPitch - 60.0) / 12.0f
                          + p.envAmt * 5.0f * fenvVal_ * velEnv
                          + p.lfoAmt * 3.0f * lfoVal_[p.lfoSrc == 1 ? 1 : 0]
                          + 5.0f * mod(p, ModDst::Cutoff);
@@ -247,7 +280,7 @@ void Voice::controlTick(const VoiceParams& p, const float* globalLfo) noexcept
     const float velGain = 1.0f - clamp01(p.velAmp) * (1.0f - v);
     const float ampLevel = clamp01(1.0f + mod(p, ModDst::AmpLevel));
     ampGain_ = velGain * ampLevel * kOutGain;
-    const float pan = std::clamp(p.pan + mod(p, ModDst::Pan), -1.0f, 1.0f);
+    const float pan = std::clamp(p.pan + panOffset_ + mod(p, ModDst::Pan), -1.0f, 1.0f);
     const float angle = (pan + 1.0f) * (std::numbers::pi_v<float> * 0.25f);
     panL_ = std::cos(angle);
     panR_ = std::sin(angle);

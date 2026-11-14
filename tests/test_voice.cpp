@@ -555,3 +555,74 @@ TEST_CASE("start hashes small seeds so voices differ", "[voice]")
     const Stereo sb = renderFor(b, p, 48000.0, 0.05);
     REQUIRE(sa.l != sb.l);
 }
+
+TEST_CASE("pan offset shifts the voice's pan", "[voice]")
+{
+    juce::ScopedNoDenormals noDenormals;
+    const VoiceParams p = openSaw();
+    auto energy = [&](float offset) {
+        Voice v;
+        v.prepare(48000.0, &bank());
+        v.setPanOffset(offset);
+        v.start(60, 1.0f, 60.0f, 1);
+        const Stereo s = renderFor(v, p, 48000.0, 0.1);
+        return std::pair{ rms(s.l), rms(s.r) };
+    };
+    const auto left = energy(-1.0f);
+    const auto right = energy(1.0f);
+    const auto mid = energy(0.0f);
+    REQUIRE(left.first > 100.0 * left.second);
+    REQUIRE(right.second > 100.0 * right.first);
+    REQUIRE(std::abs(mid.first - mid.second) < 0.01 * mid.first);
+    // The offset adds to the block pan and is clamped.
+    VoiceParams q = p;
+    q.pan = 0.8f;
+    Voice v;
+    v.prepare(48000.0, &bank());
+    v.setPanOffset(0.8f);
+    v.start(60, 1.0f, 60.0f, 1);
+    const Stereo s = renderFor(v, q, 48000.0, 0.1);
+    REQUIRE(rms(s.r) > 100.0 * rms(s.l));
+}
+
+TEST_CASE("setLfoSeed gives free-running LFOs distinct sequences", "[voice]")
+{
+    juce::ScopedNoDenormals noDenormals;
+    VoiceParams p = openSaw();
+    p.lfo[0].wave = LfoWave::SampleHold;
+    p.lfo[0].retrig = false;
+    auto lfoAfterStart = [&](uint32_t seed, bool useSeed) {
+        Voice v;
+        v.prepare(48000.0, &bank());
+        if (useSeed)
+            v.setLfoSeed(seed);
+        renderFor(v, p, 48000.0, 0.005); // idle: publishes retrig = false
+        v.start(60, 1.0f, 60.0f, 7);
+        renderFor(v, p, 48000.0, 0.05);
+        return v.lfoValue(0);
+    };
+    REQUIRE(lfoAfterStart(1, true) != lfoAfterStart(2, true));
+    REQUIRE(lfoAfterStart(3, true) == lfoAfterStart(3, true));
+}
+
+TEST_CASE("oscillator pitch override glides and survives retrigger only via the caller", "[voice]")
+{
+    juce::ScopedNoDenormals noDenormals;
+    const VoiceParams p = openSaw();
+    Voice v;
+    v.prepare(48000.0, &bank());
+    v.start(48, 1.0f, 48.0f, 1);
+    REQUIRE(v.oscPitch(0) == 48.0f);
+    v.setOscPitch(1, 60.0f, 0.1f, GlideType::Time);
+    renderFor(v, p, 48000.0, 0.05);
+    REQUIRE(v.oscPitch(1) > 48.5f);
+    REQUIRE(v.oscPitch(1) < 59.5f);
+    REQUIRE(v.oscPitch(0) == 48.0f); // osc 1 not overridden: follows the voice pitch
+    renderFor(v, p, 48000.0, 0.06);
+    REQUIRE(std::abs(v.oscPitch(1) - 60.0f) < 0.05f);
+    v.setOscPitch(0, 52.0f); // immediate
+    REQUIRE(v.oscPitch(0) == 52.0f);
+    v.setTargetPitch(50.0f, 0.0f, GlideType::Time); // clears overrides
+    REQUIRE(v.oscPitch(0) == 50.0f);
+    REQUIRE(v.oscPitch(1) == 50.0f);
+}
