@@ -792,3 +792,71 @@ TEST_CASE("manager output is finite and bounded at any block size", "[voicemanag
         REQUIRE(std::isfinite(e.l));
     }
 }
+
+TEST_CASE("notes started since the last render are not stolen as the quietest", "[voicemanager]")
+{
+    const VoiceParams p = patch();
+    auto vm = make(polyCfg(3));
+    for (int n = 60; n < 63; ++n)
+        vm->noteOn(n, 1.0f);
+    run(*vm, p, 0.1); // full of settled held notes
+
+    // A chord arrives within one block, before any render.
+    vm->noteOn(72, 1.0f);
+    vm->noteOn(76, 1.0f);
+    vm->noteOn(79, 1.0f);
+    REQUIRE(vm->soundingNoteCount() == 3);
+    for (int n = 60; n < 63; ++n)
+        REQUIRE_FALSE(vm->hasNote(n)); // exactly the three older notes were stolen
+    for (const int n : { 72, 76, 79 })
+        REQUIRE(vm->hasNote(n));
+    run(*vm, p, 0.1);
+    REQUIRE(vm->soundingNoteCount() == 3);
+    for (const int n : { 72, 76, 79 })
+        REQUIRE(vm->hasNote(n));
+
+    SECTION("slow-attack young note survives a new note over a settled one")
+    {
+        VoiceParams slow = p;
+        slow.aenv.attack = 0.5f;
+        auto v2 = make(polyCfg(2));
+        v2->noteOn(60, 1.0f);
+        run(*v2, p, 0.1); // settled (fast attack patch)
+        v2->noteOn(64, 1.0f);
+        run(*v2, slow, 0.005); // 64 started, no level yet
+        v2->noteOn(67, 1.0f);
+        REQUIRE(v2->hasNote(64)); // protected
+        REQUIRE_FALSE(v2->hasNote(60));
+    }
+}
+
+TEST_CASE("owned voices never exceed the pool when the config changes", "[voicemanager]")
+{
+    const VoiceParams p = patch();
+    VoiceConfig c = polyCfg(4, 8);
+    auto vm = make(c);
+    for (int n = 60; n < 64; ++n)
+        vm->noteOn(n, 1.0f);
+    REQUIRE(vm->ownedVoiceCount() == 32);
+    run(*vm, p, 0.05);
+
+    c = polyCfg(16, 2);
+    vm->configure(c);
+    for (int n = 70; n < 82; ++n)
+    {
+        vm->noteOn(n, 1.0f);
+        REQUIRE(vm->ownedVoiceCount() <= kVoicePool);
+        REQUIRE(vm->hasNote(n));
+        run(*vm, p, 0.002);
+    }
+    REQUIRE(vm->ownedVoiceCount() <= kVoicePool);
+    REQUIRE(vm->soundingNoteCount() >= 1);
+    run(*vm, p, 0.05);
+    for (int n = 70; n < 82; ++n)
+        REQUIRE(vm->hasNote(n)); // the old 8-voice notes made room, not the new ones
+    // 12 new notes x 2 voices = 24: only one old 8-voice note (the newest) still fits.
+    for (int n = 60; n < 63; ++n)
+        REQUIRE_FALSE(vm->hasNote(n));
+    REQUIRE(vm->hasNote(63));
+    REQUIRE(vm->ownedVoiceCount() == 32);
+}

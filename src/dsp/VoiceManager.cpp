@@ -44,6 +44,7 @@ void VoiceManager::prepare(double sampleRate, const WaveBank* bank)
     ageCounter_ = seedCounter_ = noteCounter_ = 0;
     lastPitchValid_ = false;
     lastKey_ = -1;
+    protectLen_ = std::max(1, static_cast<int>(sampleRate * 0.02));
     prepared_ = true;
 }
 
@@ -127,19 +128,27 @@ float VoiceManager::noteLoudness(const Note& n) const noexcept
 
 int VoiceManager::pickVictim() const noexcept
 {
-    int oldestReleased = -1, quietest = -1;
-    uint32_t oldestRelease = std::numeric_limits<uint32_t>::max(), quietestAge = std::numeric_limits<uint32_t>::max();
+    int oldestReleased = -1, quietest = -1, oldest = -1;
+    uint32_t oldestRelease = std::numeric_limits<uint32_t>::max(), quietestAge = std::numeric_limits<uint32_t>::max(),
+             oldestAge = std::numeric_limits<uint32_t>::max();
     float lowest = std::numeric_limits<float>::max();
     for (int i = 0; i < kVoicePool; ++i)
     {
         const Note& n = notes_[static_cast<size_t>(i)];
         if (!n.used)
             continue;
+        if (n.age < oldestAge)
+        {
+            oldestAge = n.age;
+            oldest = i;
+        }
         if (n.state == NoteState::Released && n.releasedAt < oldestRelease)
         {
             oldestRelease = n.releasedAt;
             oldestReleased = i;
         }
+        if (n.protectSamples > 0)
+            continue; // just started: its level is not yet meaningful
         const float loud = noteLoudness(n);
         if (loud < lowest || (loud == lowest && n.age < quietestAge))
         {
@@ -148,7 +157,17 @@ int VoiceManager::pickVictim() const noexcept
             quietest = i;
         }
     }
-    return oldestReleased >= 0 ? oldestReleased : quietest;
+    if (oldestReleased >= 0)
+        return oldestReleased;
+    return quietest >= 0 ? quietest : oldest;
+}
+
+int VoiceManager::ownedVoiceCount() const noexcept
+{
+    int c = 0;
+    for (const bool o : owned_)
+        c += o ? 1 : 0;
+    return c;
 }
 
 void VoiceManager::stealNote(int idx)
@@ -188,6 +207,14 @@ void VoiceManager::reapNotes()
 bool VoiceManager::allocateVoices(Note& n, int count)
 {
     n.nv = 0;
+    // Hard cap: sounding notes own at most kVoicePool voices, whatever the config history.
+    while (ownedVoiceCount() + count > kVoicePool)
+    {
+        const int victim = pickVictim();
+        if (victim < 0)
+            break;
+        stealNote(victim);
+    }
     auto take = [&](bool fadingOnly) {
         while (n.nv < count)
         {
@@ -314,6 +341,7 @@ void VoiceManager::triggerVoices(Note& n, int key, float vel, bool glide, bool e
         else if (startPitch != target)
             v.setTargetPitch(target, gs, cfg_.glideType);
     }
+    n.protectSamples = protectLen_;
     lastPitch_ = static_cast<float>(key);
     lastKey_ = key;
     lastPitchValid_ = true;
@@ -594,6 +622,8 @@ void VoiceManager::render(float* L, float* R, int n, const VoiceParams& p, const
 {
     for (Voice& v : voices_)
         v.render(L, R, n, p, globalLfo); // idle voices only publish the LFO retrig flags
+    for (Note& note : notes_)
+        note.protectSamples = std::max(0, note.protectSamples - n);
     reapNotes();
 }
 

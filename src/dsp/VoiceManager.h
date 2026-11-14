@@ -31,7 +31,13 @@ struct VoiceConfig
 //
 // Voices live in a storage of 2 * kVoicePool: a stolen note's voices fade out over 3 ms
 // (Voice::steal) while the new note takes other voices, so a steal never cuts a voice off. At
-// most kVoicePool voices are owned by sounding notes; the rest only host fading voices.
+// most kVoicePool voices are owned by sounding notes (enforced at allocation, also when the
+// config changes while notes sound: whole notes are stolen in the usual order until the new note
+// fits); the rest only host fading voices.
+//
+// Victim order: the note released longest ago; else the quietest note, ignoring notes younger
+// than ~20 ms (their envelope level says nothing yet: a chord arriving in one block must not
+// steal itself); if every note is that young, the oldest.
 //
 // Allocation-free and lock-free: all state is in fixed arrays. render() ADDS into L / R.
 class VoiceManager
@@ -59,6 +65,7 @@ public:
 
     // Introspection (tests / UI).
     bool hasNote(int key) const; // a played note for `key` is currently owned (not stolen)
+    int ownedVoiceCount() const noexcept; // voices owned by sounding notes (<= kVoicePool)
     const Voice& voice(int index) const noexcept { return voices_[static_cast<size_t>(index)]; }
 
 private:
@@ -70,6 +77,7 @@ private:
         NoteState state = NoteState::Held;
         int key = -1;
         uint32_t age = 0;        // monotonic note-on order
+        int protectSamples = 0;  // > 0: just started, not yet a stealing candidate by loudness
         uint32_t releasedAt = 0; // monotonic release order (valid in state Released)
         int nv = 0;
         std::array<uint8_t, kVoicePool> voices{};
@@ -127,6 +135,7 @@ private:
     float lastPitch_ = 60.0f;
     int lastKey_ = -1;
     bool lastPitchValid_ = false;
+    int protectLen_ = 960; // ~20 ms
     bool prepared_ = false;
 };
 } // namespace racso
