@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 
+#include <cmath>
+
 namespace racso
 {
 
@@ -20,6 +22,10 @@ RacsoProcessor::RacsoProcessor(juce::File userPresetFolderOverride)
 
 RacsoProcessor::~RacsoProcessor()
 {
+    // Stop the harmonic builder first: its job uses editMutex_ and the engine's WaveBank.
+    shuttingDown_.store(true);
+    builderWake_.signal();
+    harmonicPool_.removeAllJobs(true, -1);
     stopTimer();
     keyboardState_.removeListener(this);
 }
@@ -253,10 +259,90 @@ void RacsoProcessor::dispatchPendingProgramChange()
         handleProgramChange(program);
 }
 
+void RacsoProcessor::setCustomHarmonics(int slot, const std::array<float, kCustomHarmonics>& harmonics)
+{
+    if (slot < 0 || slot >= kNumCustomWaves)
+        return;
+
+    const std::lock_guard<std::mutex> lock(editMutex_);
+    // Rebase the chain on the bank whenever something other than our own builds (a patch load)
+    // published or staged a set since the chain last saw the bank.
+    uint64_t newest = 0;
+    auto bankHarmonics = engine_.waveBank().customHarmonics(&newest);
+    if (!editChainValid_ || newest != editGeneration_)
+    {
+        editHarmonics_ = bankHarmonics;
+        editGeneration_ = newest;
+        editChainValid_ = true;
+    }
+    auto& row = editHarmonics_[static_cast<size_t>(slot)];
+    for (size_t i = 0; i < row.size(); ++i)
+        row[i] = std::isfinite(harmonics[i]) ? juce::jlimit(0.0f, 1.0f, harmonics[i]) : 0.0f;
+    buildRequested_ = true;
+    if (!builderScheduled_ && !shuttingDown_.load())
+    {
+        builderScheduled_ = true;
+        harmonicPool_.addJob([this] { runHarmonicBuilds(); });
+    }
+}
+
+CustomWaveSet::Harmonics RacsoProcessor::editableCustomHarmonics() const
+{
+    const std::lock_guard<std::mutex> lock(editMutex_);
+    uint64_t newest = 0;
+    auto bankHarmonics = engine_.waveBank().customHarmonics(&newest);
+    return editChainValid_ && newest == editGeneration_ ? editHarmonics_ : bankHarmonics;
+}
+
+bool RacsoProcessor::harmonicBuildsIdle() const
+{
+    const std::lock_guard<std::mutex> lock(editMutex_);
+    return !buildRequested_ && !builderScheduled_;
+}
+
+void RacsoProcessor::runHarmonicBuilds()
+{
+    for (;;)
+    {
+        CustomWaveSet::Harmonics recipes;
+        uint64_t basedOn = 0;
+        {
+            const std::lock_guard<std::mutex> lock(editMutex_);
+            if (!buildRequested_ || shuttingDown_.load())
+            {
+                builderScheduled_ = false;
+                return;
+            }
+            recipes = editHarmonics_; // the latest request; everything older is superseded
+            basedOn = editGeneration_;
+            buildRequested_ = false;
+        }
+
+        const auto started = juce::Time::getMillisecondCounterHiRes();
+        auto set = makeCustomWaveSet(recipes); // heap only; the slow part, outside every lock
+        harmonicBuilds_.fetch_add(1, std::memory_order_acq_rel);
+        {
+            // Publishing under editMutex_ keeps editGeneration_ in step with the bank. If a patch
+            // was loaded meanwhile, the bank's newest generation has moved on and the publish is
+            // refused (the patch is the latest action); the next edit rebases on the patch.
+            const std::lock_guard<std::mutex> lock(editMutex_);
+            if (const auto generation = engine_.waveBank().publishCustomIfNewest(std::move(set), basedOn); generation != 0)
+                editGeneration_ = generation;
+        }
+
+        // Space builds out; edits arriving meanwhile coalesce into the next one.
+        const auto elapsed = juce::Time::getMillisecondCounterHiRes() - started;
+        if (elapsed < kMinHarmonicBuildIntervalMs && !shuttingDown_.load())
+            builderWake_.wait(static_cast<double>(kMinHarmonicBuildIntervalMs) - elapsed);
+    }
+}
+
 void RacsoProcessor::timerCallback()
 {
     dispatchPendingProgramChange();
-    engine_.waveBank().collectGarbage(); // frees wave sets the audio thread can no longer reach
+    // Frees wave sets the audio thread can no longer reach, whether superseded by patch loads or by
+    // harmonic edits (the one GC driver).
+    engine_.waveBank().collectGarbage();
 }
 
 } // namespace racso

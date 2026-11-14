@@ -121,7 +121,7 @@ std::unique_ptr<CustomWaveSet> makeCustomWaveSet(const CustomWaveSet::Harmonics&
     auto set = std::make_unique<CustomWaveSet>();
     set->harmonics = harmonics;
     for (size_t i = 0; i < set->tables.size(); ++i)
-        set->tables[i] = buildTable(customSpectrum(harmonics[i]));
+        buildTableInto(customSpectrum(harmonics[i]), set->tables[i]); // in place: no 80 KB stack temporaries
     return set;
 }
 
@@ -162,6 +162,22 @@ void WaveBank::publishCustom(std::unique_ptr<CustomWaveSet> set)
         return;
 
     const std::lock_guard<std::mutex> lock(mutex_);
+    publishLocked(std::move(set));
+}
+
+uint64_t WaveBank::publishCustomIfNewest(std::unique_ptr<CustomWaveSet> set, uint64_t expectedNewest)
+{
+    if (set == nullptr)
+        return 0;
+
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (nextGeneration_ != expectedNewest)
+        return 0; // something newer was published or staged meanwhile: it wins
+    return publishLocked(std::move(set))->generation;
+}
+
+CustomWaveSet* WaveBank::publishLocked(std::unique_ptr<CustomWaveSet> set)
+{
     auto* raw = adopt(std::move(set));
     // A staged set is older by construction: drop it. If the audio thread grabs it first, it
     // loses the generation compare-exchange in advanceLive and is discarded there.
@@ -169,6 +185,7 @@ void WaveBank::publishCustom(std::unique_ptr<CustomWaveSet> set)
     if (staged != nullptr)
         pending_.compare_exchange_strong(staged, nullptr, std::memory_order_seq_cst);
     advanceLive(custom_, raw);
+    return raw;
 }
 
 void WaveBank::stageCustom(std::unique_ptr<CustomWaveSet> set)
@@ -224,9 +241,13 @@ void WaveBank::collectGarbage()
                  owned_.end());
 }
 
-CustomWaveSet::Harmonics WaveBank::customHarmonics() const
+CustomWaveSet::Harmonics WaveBank::customHarmonics() const { return customHarmonics(nullptr); }
+
+CustomWaveSet::Harmonics WaveBank::customHarmonics(uint64_t* newestGeneration) const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
+    if (newestGeneration != nullptr)
+        *newestGeneration = nextGeneration_; // the newest set always stays owned (it is in an atomic)
     const CustomWaveSet* newest = nullptr;
     for (const auto& o : owned_)
         if (newest == nullptr || o.set->generation > newest->generation)

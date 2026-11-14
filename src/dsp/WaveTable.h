@@ -52,8 +52,12 @@ struct WaveTable
 
 // Builds all kNumMips mips from the spectrum with an inverse real FFT. The peak of mip 0 is
 // normalised to 1.0 and the same gain is applied to every mip, so level does not step
-// between mips. An all-zero spectrum yields a silent table.
+// between mips. An all-zero spectrum yields a silent table. Offline (allocates): the scratch is on
+// the heap, but the returned WaveTable (~80 KB) is a stack temporary at most call sites, so code
+// that may run on a thread with a small stack fills tables in place with buildTableInto().
 WaveTable buildTable(const Spectrum& spectrum);
+// As buildTable(), writing into an existing table (no large stack use; safe on worker threads).
+void buildTableInto(const Spectrum& spectrum, WaveTable& table);
 
 // Falling saw (amplitude 1/n), triangle (odd n, alternating sign, 1/n^2) and sine.
 Spectrum sawSpectrum();

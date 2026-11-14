@@ -4,6 +4,7 @@
 #include "plugin/PluginProcessor.h"
 #include "ui/PanelLayout.h"
 #include "ui/Theme.h"
+#include "ui/popovers/HarmonicEditor.h"
 #include "ui/sections/ArpSection.h"
 #include "ui/sections/EnvSection.h"
 #include "ui/sections/FilterSection.h"
@@ -92,6 +93,48 @@ public:
 };
 
 // ---------------------------------------------------------------------------------------------
+// Dims the panel behind an overlay card and hosts it centred; a click on the dimmed area closes.
+class RacsoEditor::Scrim final : public juce::Component
+{
+public:
+    Scrim(std::unique_ptr<HarmonicEditor> card, std::function<void()> onDismiss)
+        : card_(std::move(card)), onDismiss_(std::move(onDismiss))
+    {
+        setInterceptsMouseClicks(true, true);
+        addAndMakeVisible(*card_);
+    }
+
+    HarmonicEditor& card() noexcept { return *card_; }
+
+    void resized() override
+    {
+        card_->setBounds(juce::Rectangle<int>(HarmonicEditor::kPrefW, HarmonicEditor::kPrefH).withCentre(getLocalBounds().getCentre()));
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(juce::Colours::black.withAlpha(0.55f));
+        // Soft shadow around the card.
+        const auto c = card_->getBounds().toFloat();
+        for (int i = 1; i <= 6; ++i)
+        {
+            g.setColour(juce::Colours::black.withAlpha(0.07f));
+            g.fillRoundedRectangle(c.expanded(static_cast<float>(i) * 1.5f).translated(0.0f, 3.0f), 6.0f + static_cast<float>(i));
+        }
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (e.eventComponent == this && onDismiss_)
+            onDismiss_(); // deletes this
+    }
+
+private:
+    std::unique_ptr<HarmonicEditor> card_;
+    std::function<void()> onDismiss_;
+};
+
+// ---------------------------------------------------------------------------------------------
 
 RacsoEditor::RacsoEditor(RacsoProcessor& processor, juce::File settingsFileOverride)
     : AudioProcessorEditor(processor), proc_(processor), settings_(std::move(settingsFileOverride))
@@ -118,11 +161,7 @@ RacsoEditor::RacsoEditor(RacsoProcessor& processor, juce::File settingsFileOverr
             onLcdClicked();
     };
     for (auto* osc : { &panel.osc1, &panel.osc2 })
-        osc->onWaveDisplayClicked = [this, n = osc == &panel.osc1 ? 1 : 2]
-        {
-            if (onWaveDisplayClicked)
-                onWaveDisplayClicked(n);
-        };
+        osc->onWaveDisplayClicked = [this, n = osc == &panel.osc1 ? 1 : 2] { openHarmonicEditor(n); };
     const auto modClicked = [this]
     {
         if (onModMatrixClicked)
@@ -156,6 +195,7 @@ RacsoEditor::~RacsoEditor()
         saveScale(pendingScale_);
     stopTimer();
     saveDialog_.reset();
+    harmonicOverlay_.reset();
     setConstrainer(nullptr); // the constrainer is a member: detach it before members die
     content_.reset();
     setLookAndFeel(nullptr);
@@ -164,6 +204,28 @@ RacsoEditor::~RacsoEditor()
 HeaderBar& RacsoEditor::header() noexcept { return content_->header; }
 KeyboardStrip& RacsoEditor::keyboard() noexcept { return content_->keyboard; }
 juce::Component& RacsoEditor::panel() noexcept { return *content_; }
+
+void RacsoEditor::openHarmonicEditor(int osc)
+{
+    closeHarmonicEditor();
+    auto card = std::make_unique<HarmonicEditor>(proc_, osc);
+    // The card / scrim call this from inside their own event handlers and are deleted there; JUCE
+    // buttons, mouse and key dispatch check for deletion after invoking a handler.
+    card->onClose = [this] { closeHarmonicEditor(); };
+    harmonicOverlay_ = std::make_unique<Scrim>(std::move(card), [this] { closeHarmonicEditor(); });
+    harmonicOverlay_->setBounds(content_->getLocalBounds());
+    content_->addAndMakeVisible(*harmonicOverlay_);
+    harmonicOverlay_->toFront(false);
+    if (isShowing())
+        harmonicOverlay_->card().grabKeyboardFocus(); // Escape closes
+}
+
+void RacsoEditor::closeHarmonicEditor() { harmonicOverlay_.reset(); }
+
+HarmonicEditor* RacsoEditor::harmonicEditor() const noexcept
+{
+    return harmonicOverlay_ != nullptr ? &harmonicOverlay_->card() : nullptr;
+}
 
 void RacsoEditor::registerControl(const juce::String& paramId, juce::Component& control)
 {

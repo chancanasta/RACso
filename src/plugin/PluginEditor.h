@@ -14,6 +14,7 @@ namespace racso
 {
 
 class RacsoProcessor;
+class HarmonicEditor;
 class HeaderBar;
 class KeyboardStrip;
 
@@ -47,7 +48,13 @@ public:
     std::function<void()> onLcdClicked;          // Task 16: preset browser
     std::function<void()> onModMatrixClicked;    // Task 16: mod matrix editor
     std::function<void()> onMacroPanelClicked;   // Task 16: macro assignment panel
-    std::function<void(int osc)> onWaveDisplayClicked; // Task 15: harmonic editor (osc 1 or 2)
+
+    // Harmonic editor overlay (Task 15): clicking an oscillator's wave display opens it for that
+    // oscillator, inside the scaled panel over a dimming scrim (a click on the scrim, CLOSE or
+    // Escape closes it). Opening it for the other oscillator replaces the open one.
+    void openHarmonicEditor(int osc);
+    void closeHarmonicEditor();
+    HarmonicEditor* harmonicEditor() const noexcept; // nullptr while closed
 
     HeaderBar& header() noexcept;
     KeyboardStrip& keyboard() noexcept;
@@ -62,6 +69,7 @@ public:
 
 private:
     class Panel;
+    class Scrim;
 
     void showMainMenu();
     void showSaveAsDialog();
@@ -76,6 +84,7 @@ private:
     int duplicateRegistrations_ = 0;
     std::unique_ptr<Panel> content_;
     std::unique_ptr<juce::AlertWindow> saveDialog_;
+    std::unique_ptr<Scrim> harmonicOverlay_; // scrim + HarmonicEditor, child of content_
     float contentScale_ = 1.0f;
     float savedScale_ = 1.0f;   // the scale last written to (or read from) Settings
     float pendingScale_ = 1.0f; // the scale the debounce timer will write

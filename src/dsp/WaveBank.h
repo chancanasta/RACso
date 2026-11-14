@@ -74,6 +74,13 @@ public:
     // staged set is dropped.
     void publishCustom(std::unique_ptr<CustomWaveSet> set);
 
+    // Any non-audio thread (same mutex). As publishCustom(), but only if no set was published or
+    // staged since the caller read `expectedNewest` (customHarmonics(&generation) or a previous
+    // return value): returns the generation the set got, or 0 if it was dropped because something
+    // newer arrived meanwhile (e.g. a patch load while a harmonic edit was being built), so the
+    // latest action wins.
+    uint64_t publishCustomIfNewest(std::unique_ptr<CustomWaveSet> set, uint64_t expectedNewest);
+
     // Any non-audio thread (same mutex). Stages the set: it goes live when the audio thread calls
     // commitPending() (the engine does that once a patch fade has ended). A staged set that was
     // not committed yet is superseded.
@@ -108,6 +115,8 @@ public:
     // Any non-audio thread (same mutex): the recipes of the newest set published or staged (what
     // the patch sounds like once a pending swap has happened).
     CustomWaveSet::Harmonics customHarmonics() const;
+    // As above, also reporting that set's generation (the newest generation handed out so far).
+    CustomWaveSet::Harmonics customHarmonics(uint64_t* newestGeneration) const;
 
     // Number of sets this bank still owns (live, staged and not yet freed). Tests.
     int ownedSetCount() const;
@@ -123,7 +132,8 @@ private:
     {
         std::unique_ptr<CustomWaveSet> set;
     };
-    CustomWaveSet* adopt(std::unique_ptr<CustomWaveSet> set); // caller holds mutex_
+    CustomWaveSet* adopt(std::unique_ptr<CustomWaveSet> set);         // caller holds mutex_
+    CustomWaveSet* publishLocked(std::unique_ptr<CustomWaveSet> set); // caller holds mutex_
     static void advanceLive(std::atomic<const CustomWaveSet*>& live, const CustomWaveSet* set) noexcept;
 
     std::atomic<const CustomWaveSet*> custom_{nullptr};

@@ -5,6 +5,7 @@
 #include <bitset>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -40,6 +41,19 @@ namespace racso
 //   always fits. prepareToPlay / releaseResources mark the backlog for discarding and
 //   processBlockBypassed discards it; after a discard the next processed block releases every UI note
 //   the engine is still holding, so no voice is left stuck.
+// - Harmonic editor (Task 15): setCustomHarmonics (message thread) records the edit in an "edit
+//   chain" (the full 8 x 32 recipes being edited, under editMutex_, never touched by the audio
+//   thread) and schedules a job on a single-thread juce::ThreadPool. The job takes the latest
+//   recipes (older unbuilt requests are simply superseded: coalescing), builds all eight tables off
+//   the message thread and publishes them with WaveBank::publishCustomIfNewest, so they go live
+//   immediately (no patch fade) and the audio thread only ever sees complete sets through the
+//   bank's atomics. Builds are spaced at least kMinHarmonicBuildIntervalMs apart, so a fast drag
+//   gives a steady ~60 Hz stream of updates rather than a build per mouse event. Latest action
+//   wins: a patch loaded (staged) after an edit makes that edit's pending publish fail and the next
+//   edit rebases on the patch's recipes; an edit made after a patch load is built on top of the
+//   patch's recipes and its publish supersedes the staged set. Superseded sets are retired by the
+//   existing 30 Hz timer's WaveBank::collectGarbage() (the one GC driver; no separate editor
+//   timer). The destructor stops the pool before any member the job uses is destroyed.
 // - The wheels are latest-value atomics (pitch bend 0..16383, CC 1 0..127); processBlock emits a
 //   bend / CC 1 event only when the value changed since the last block.
 
@@ -159,9 +173,21 @@ public:
     float lastHostModWheel() const noexcept { return hostModWheel_.load(std::memory_order_relaxed); }
     uint32_t hostWheelSerial() const noexcept { return hostWheelSerial_.load(std::memory_order_acquire); }
 
+    // Harmonic editor (message thread). Replaces custom slot `slot` (0..7) with `harmonics`
+    // (each clamped to 0..1); the tables are rebuilt in the background and go live at once.
+    // Never changes any oscillator's wave selection.
+    void setCustomHarmonics(int slot, const std::array<float, kCustomHarmonics>& harmonics);
+    // The recipes the editor should show: the newest bank set plus edits not built yet.
+    CustomWaveSet::Harmonics editableCustomHarmonics() const;
+    // Background builds executed so far / nothing requested, building or spacing out (tests).
+    int harmonicBuildCount() const noexcept { return harmonicBuilds_.load(std::memory_order_acquire); }
+    bool harmonicBuildsIdle() const;
+    static constexpr int kMinHarmonicBuildIntervalMs = 15;
+
     juce::AudioProcessorValueTreeState apvts;
 
 private:
+    void runHarmonicBuilds(); // builder thread: builds the latest request until none is pending
     void timerCallback() override; // message thread: pending program change + wave-set GC
     void handleNoteOn(juce::MidiKeyboardState*, int channel, int note, float velocity) override;
     void handleNoteOff(juce::MidiKeyboardState*, int channel, int note, float velocity) override;
@@ -181,6 +207,19 @@ private:
     juce::MidiBuffer merged_; // UI MIDI + host MIDI; storage reserved up front, reused every block
     std::atomic<float> hostBend_ { 0.0f }, hostModWheel_ { 0.0f };
     std::atomic<uint32_t> hostWheelSerial_ { 0 };
+
+    // Harmonic edit chain (see the threading summary). Guarded by editMutex_ (message thread and
+    // builder thread only); lock order editMutex_ -> WaveBank's mutex.
+    mutable std::mutex editMutex_;
+    CustomWaveSet::Harmonics editHarmonics_ {};
+    uint64_t editGeneration_ = 0;   // bank generation editHarmonics_ is based on / was published as
+    bool editChainValid_ = false;
+    bool buildRequested_ = false;   // editHarmonics_ has changes the builder has not taken yet
+    bool builderScheduled_ = false; // a builder job is queued or running
+    std::atomic<int> harmonicBuilds_ { 0 };
+    std::atomic<bool> shuttingDown_ { false };
+    juce::WaitableEvent builderWake_; // ends the builder's spacing wait early on shutdown
+    juce::ThreadPool harmonicPool_ { juce::ThreadPoolOptions {}.withThreadName("RACso harmonic builder").withNumberOfThreads(1) };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(RacsoProcessor)
 };

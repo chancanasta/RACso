@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <memory>
 #include <numbers>
 
 namespace racso
@@ -48,9 +49,10 @@ void inverseFft(std::array<Complex, kTableSize>& data)
 
 // One mip in double precision: harmonics 1..limit of the spectrum, sine phase.
 // x[t] = sum a_n sin(2 pi n t / N)  <=>  X[n] = -i a_n / 2, X[N-n] = conj(X[n]).
-void renderMip(const Spectrum& spectrum, int limit, std::array<double, kTableSize>& out)
+// `bins` is caller-provided scratch (heap: 32 KB is too much to put on a worker thread's stack).
+void renderMip(const Spectrum& spectrum, int limit, std::array<Complex, kTableSize>& bins, std::array<double, kTableSize>& out)
 {
-    std::array<Complex, kTableSize> bins{};
+    bins.fill(Complex {});
     const int count = std::min(limit, static_cast<int>(spectrum.size()));
     for (int n = 1; n <= count; ++n)
     {
@@ -63,6 +65,13 @@ void renderMip(const Spectrum& spectrum, int limit, std::array<double, kTableSiz
     for (size_t i = 0; i < out.size(); ++i)
         out[i] = bins[i].real();
 }
+
+// Scratch for one build (~200 KB), heap-allocated so building is safe on any thread's stack.
+struct BuildScratch
+{
+    std::array<Complex, kTableSize> bins {};
+    std::array<std::array<double, kTableSize>, kNumMips> rendered {};
+};
 } // namespace
 
 MipBlend WaveTable::selectMip(double phaseInc) noexcept
@@ -98,12 +107,12 @@ float WaveTable::read(double phase01, const MipBlend& blend) const noexcept
     return va + blend.frac * (vb - va);
 }
 
-WaveTable buildTable(const Spectrum& spectrum)
+void buildTableInto(const Spectrum& spectrum, WaveTable& table)
 {
-    WaveTable table;
-    std::array<std::array<double, kTableSize>, kNumMips> rendered{};
+    const auto scratch = std::make_unique<BuildScratch>();
+    auto& rendered = scratch->rendered;
     for (int m = 0; m < kNumMips; ++m)
-        renderMip(spectrum, harmonicLimitForMip(m), rendered[static_cast<size_t>(m)]);
+        renderMip(spectrum, harmonicLimitForMip(m), scratch->bins, rendered[static_cast<size_t>(m)]);
 
     double peak = 0.0;
     for (const double v : rendered[0])
@@ -116,6 +125,12 @@ WaveTable buildTable(const Spectrum& spectrum)
             table.mip[m][i] = static_cast<float>(rendered[m][i] * gain);
         table.mip[m][kTableSize] = table.mip[m][0];
     }
+}
+
+WaveTable buildTable(const Spectrum& spectrum)
+{
+    WaveTable table;
+    buildTableInto(spectrum, table);
     return table;
 }
 

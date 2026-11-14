@@ -60,6 +60,8 @@ add_library(racso_ui STATIC
     sections/MasterSection.h
     sections/KeyboardStrip.cpp
     sections/KeyboardStrip.h
+    popovers/HarmonicEditor.cpp
+    popovers/HarmonicEditor.h
     "${PROJECT_SOURCE_DIR}/src/plugin/PluginEditor.cpp"
     "${PROJECT_SOURCE_DIR}/src/plugin/PluginEditor.h")
 
