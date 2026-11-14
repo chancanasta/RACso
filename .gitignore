@@ -2,3 +2,5 @@
 build/
 out/
 .vs/
+third_party/
+__pycache__/
