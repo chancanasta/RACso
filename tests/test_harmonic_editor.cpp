@@ -340,3 +340,94 @@ TEST_CASE("clicking a wave display opens the harmonic overlay for that oscillato
     overlay->close();
     CHECK(editor.harmonicEditor() == nullptr);
 }
+
+// Final review I2: the default recipes (and so Init and the factory bank) peak at exactly 1, so a
+// touch on one bar never clips the rest of the row.
+TEST_CASE("default custom recipes peak at exactly 1", "[harmonic]")
+{
+    for (const auto& row : WaveBank::defaultCustomHarmonics())
+    {
+        float peak = 0.0f;
+        for (const float v : row)
+        {
+            CHECK(v >= 0.0f);
+            peak = std::max(peak, v);
+        }
+        CHECK(peak == 1.0f);
+    }
+}
+
+TEST_CASE("touching one bar changes only that harmonic in every default slot", "[harmonic]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    HarmonicEditor editor(proc, 1);
+    editor.setSize(HarmonicEditor::kPrefW, HarmonicEditor::kPrefH);
+
+    for (int slot = 0; slot < kNumCustomWaves; ++slot)
+    {
+        INFO("slot " << slot + 1);
+        editor.setSlot(slot);
+        const auto before = proc.editableCustomHarmonics()[static_cast<size_t>(slot)];
+        // One click half-way up bar 11.
+        const auto b = editor.barBounds(10).toFloat();
+        const juce::Point<float> at(b.getCentreX(), b.getCentreY());
+        editor.mouseDown(mouseAt(editor, at, at));
+        editor.mouseUp(mouseAt(editor, at, at));
+        const auto after = proc.editableCustomHarmonics()[static_cast<size_t>(slot)];
+        for (size_t i = 0; i < after.size(); ++i)
+            if (i != 10)
+                CHECK(after[i] == before[i]);
+        CHECK(after[10] == Catch::Approx(0.5f).margin(0.02f));
+    }
+    REQUIRE(waitForBuilds(proc));
+}
+
+TEST_CASE("a recipe with a peak above 1 is scaled to 1, not clipped", "[harmonic]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    Row loud = ramp(2.0f); // peak 2 at harmonic 1
+    loud[5] = -0.3f;       // negatives become 0
+    proc.setCustomHarmonics(3, loud);
+    const auto row = proc.editableCustomHarmonics()[3];
+    CHECK(row[0] == 1.0f);
+    CHECK(row[5] == 0.0f);
+    for (size_t i = 1; i < row.size(); ++i)
+        if (i != 5)
+            CHECK(row[i] == Catch::Approx(loud[i] / 2.0f).epsilon(1.0e-6));
+    REQUIRE(waitForBuilds(proc));
+}
+
+namespace
+{
+struct ChangeCounter final : juce::AudioProcessorListener
+{
+    int nonParameterChanges = 0;
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+    void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& d) override
+    {
+        if (d.nonParameterStateChanged)
+            ++nonParameterChanges;
+    }
+};
+} // namespace
+
+// Final review I5: harmonic edits change the saved state without touching a parameter, so the host
+// must be told (otherwise it may close the project without asking to save).
+TEST_CASE("harmonic edits notify the host of a non-parameter state change", "[harmonic]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    ChangeCounter counter;
+    proc.addListener(&counter);
+    proc.setCustomHarmonics(2, ramp(0.7f));
+    CHECK(counter.nonParameterChanges == 1);
+    proc.setCustomHarmonics(5, ramp(0.4f));
+    CHECK(counter.nonParameterChanges == 2);
+    proc.removeListener(&counter);
+    REQUIRE(waitForBuilds(proc));
+}

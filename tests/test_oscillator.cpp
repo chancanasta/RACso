@@ -4,9 +4,11 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <numbers>
 #include <vector>
 
+#include "dsp/FloatChecks.h"
 #include "dsp/Noise.h"
 #include "dsp/Oscillator.h"
 #include "dsp/WaveBank.h"
@@ -412,4 +414,30 @@ TEST_CASE("pink noise spectrum slopes", "[oscillator]")
                                            / bandAverage(wpsd, sr, fftSize, 4000.0, 8000.0));
     INFO("white band difference " << wdrop << " dB");
     REQUIRE(std::abs(wdrop) < 1.5);
+}
+
+// Final review M3: a NaN / Inf phase increment (bad pitch input) is treated as 0 instead of poisoning
+// the phase for good (checked with bit tests, since std::isfinite may be folded away by /fp:fast).
+TEST_CASE("oscillator survives a non-finite phase increment", "[oscillator]")
+{
+    WaveBank bank;
+    Oscillator osc;
+    osc.setWave(Waveform::Saw, bank);
+    osc.reset(0.25);
+    for (const double bad : { std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+                              std::numeric_limits<double>::quiet_NaN() })
+    {
+        const float y = osc.process(bad);
+        CHECK(isFiniteBits(y));
+    }
+    // Normal playback resumes with a finite, moving output.
+    bool moved = false;
+    float first = osc.process(0.01);
+    for (int i = 0; i < 200; ++i)
+    {
+        const float y = osc.process(0.01);
+        REQUIRE(isFiniteBits(y));
+        moved = moved || y != first;
+    }
+    CHECK(moved);
 }

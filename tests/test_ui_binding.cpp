@@ -234,6 +234,41 @@ TEST_CASE("chord LEARN button begins and ends learning", "[ui]")
     CHECK(!proc.chordMemory().isLearning());
 }
 
+// Final review I5: a learned chord is saved state that is not a parameter, so ending a learn must
+// tell the host the state changed.
+TEST_CASE("ending a chord learn notifies the host of a non-parameter state change", "[ui]")
+{
+    struct Counter final : juce::AudioProcessorListener
+    {
+        int nonParameterChanges = 0;
+        void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+        void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& d) override
+        {
+            if (d.nonParameterStateChanged)
+                ++nonParameterChanges;
+        }
+    };
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    RacsoEditor editor(proc, tmp.dir.getChildFile("settings.xml"));
+    auto* arp = findChild<ArpSection>(editor.panel());
+    REQUIRE(arp != nullptr);
+    auto& learn = arp->learnButton();
+    Counter counter;
+    proc.addListener(&counter);
+
+    learn.setToggleState(true, juce::dontSendNotification);
+    learn.onClick();
+    CHECK(counter.nonParameterChanges == 0); // nothing learned yet
+    learn.setToggleState(false, juce::dontSendNotification);
+    learn.onClick();
+    CHECK(!proc.chordMemory().isLearning());
+    CHECK(counter.nonParameterChanges == 1);
+    proc.removeListener(&counter);
+}
+
 TEST_CASE("on-screen keyboard and wheels reach the engine through the ui midi queue", "[ui]")
 {
     juce::ScopedJuceInitialiser_GUI juceInit;

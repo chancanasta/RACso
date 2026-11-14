@@ -31,7 +31,9 @@ second.
 - [ ] MENU (header) > "Audio/MIDI Settings..." opens the device dialog; the VST3 build's MENU has no such item.
 - [ ] ASIO: pick an ASIO device, sample rate and buffer size; sound plays with no dropouts at 256 and 128 samples.
 - [ ] WASAPI: same with a WASAPI (shared / exclusive) device.
-- [ ] Play from a MIDI keyboard (enable the MIDI input in the dialog): notes, pitch bend, mod wheel, sustain.
+- [ ] Play from a MIDI keyboard: notes, pitch bend, mod wheel, sustain. On the very first run (delete
+      `%APPDATA%\RACso\standalone.settings` first) every connected MIDI input is already enabled in the dialog;
+      after that the saved selection is restored as the user left it.
 - [ ] Play from the computer keyboard: A W S E D F T G Y H U J K O L P ; = C4..E5; Z / X move the octave
       (shown top right of the KEYBOARD strip as "QWERTY C3" etc.); C / V change velocity; holding a key does
       not retrigger; the keys work right after launch and after closing the dialog / an overlay without clicking.

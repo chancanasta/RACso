@@ -6,6 +6,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <vector>
@@ -420,4 +421,58 @@ TEST_CASE("safety limiter holds hot signals below 0 dBFS", "[engine]")
         peak = std::max({ peak, std::abs(l[i]), std::abs(rr[i]) });
     REQUIRE(peak < 1.0f);
     REQUIRE(peak > 0.9f);
+}
+
+// Final review M3: a non-finite sample reaching the limiter must not turn into NaN (inf * 0) or
+// leave the envelope stuck at infinity.
+TEST_CASE("safety limiter turns non-finite input into silence and recovers", "[engine]")
+{
+    SafetyLimiter lim;
+    lim.prepare(48000.0);
+    std::vector<float> l(4800, 0.25f), rr(4800, 0.25f);
+    l[10] = std::numeric_limits<float>::infinity();
+    rr[11] = -std::numeric_limits<float>::infinity();
+    l[12] = std::numeric_limits<float>::quiet_NaN();
+    lim.process(l.data(), rr.data(), static_cast<int>(l.size()));
+    CHECK(allFinite(l));
+    CHECK(allFinite(rr));
+    CHECK(l[10] == 0.0f);
+    CHECK(l[100] == 0.25f); // the envelope was not pushed up: quiet samples still pass bit-exact
+    CHECK(rr[4799] == 0.25f);
+}
+
+// Final review M1: 7-bit controllers (mod wheel, aftertouch, expression) are smoothed (~5 ms) before
+// they reach the mod matrix, so a CC step becomes a short ramp instead of a zipper step.
+TEST_CASE("mod wheel steps are smoothed before the mod matrix", "[engine]")
+{
+    const int cc = GENERATE(1, 11, -1); // -1: channel aftertouch
+    Rig r;
+    const auto src = cc == 1 ? ModSrc::ModWheel : cc == 11 ? ModSrc::Expression : ModSrc::Aftertouch;
+    r.set(pid::mod(1, "src"), static_cast<float>(src));
+    r.set(pid::mod(1, "dst"), static_cast<float>(ModDst::DelayMix));
+    r.set(pid::mod(1, "amt"), 1.0f);
+    r.prepare(48000.0, 32);
+
+    std::vector<float> sink;
+    r.render(256, 32, sink); // settle at 0
+    REQUIRE(r.engine->globalMod().delayMix == 0.0f);
+
+    juce::MidiBuffer step;
+    step.addEvent(cc < 0 ? juce::MidiMessage::channelPressureChange(1, 127) : juce::MidiMessage::controllerEvent(1, cc, 127), 0);
+    std::vector<float> values;
+    r.render(32, 32, sink, step);
+    values.push_back(r.engine->globalMod().delayMix);
+    for (int b = 0; b < 200; ++b)
+    {
+        r.render(32, 32, sink);
+        values.push_back(r.engine->globalMod().delayMix);
+    }
+    const float full = values.back();
+    INFO("first " << values[0] << " full " << full);
+    REQUIRE(full > 0.0f);
+    CHECK(values[0] < 0.5f * full); // not a step
+    for (size_t i = 1; i < values.size(); ++i)
+        CHECK(values[i] >= values[i - 1]); // a monotonic ramp
+    // ~5 ms: within 1 % of the target after 25 ms (37 sub-blocks of 32 samples).
+    CHECK(values[37] > 0.99f * full);
 }

@@ -777,6 +777,44 @@ TEST_CASE("engine arp locks to the host transport", "[arp]")
     }
 }
 
+// Final review I3: a host that provides a tempo sets the arp rate even while it is stopped (jamming in
+// a 90 BPM project must not run at the 120 BPM internal tempo); tempo.internal applies only when there
+// is no host tempo (bpm 0, e.g. the standalone app).
+TEST_CASE("engine arp follows the host tempo while the host is stopped", "[arp]")
+{
+    auto run = [](double hostBpm)
+    {
+        ERig r(480);
+        r.transport = { false, hostBpm, 0.0 };
+        r.set(pid::tempoInternal, 120.0f);
+        r.set(pid::arpOn, 1.0f);
+        r.set(pid::arpSync, 1.0f);
+        r.set(pid::arpDiv, static_cast<float>(Division::Div1_16));
+        r.set(pid::arpGate, 0.25f);
+        return r.render(48000, 480, { { 0, juce::MidiMessage::noteOn(1, 69, 1.0f) } });
+    };
+    SECTION("host stopped at 90 BPM: 1/16 = 8000 samples")
+    {
+        const auto out = run(90.0);
+        for (int k = 0; k < 5; ++k)
+        {
+            const size_t s = static_cast<size_t>(k) * 8000;
+            CHECK(rmsOf(out, s + 200, s + 1300) > 0.02);
+            CHECK(rmsOf(out, s + 3500, s + 7900) < 1e-3);
+        }
+    }
+    SECTION("no host tempo: tempo.internal 120 BPM, 1/16 = 6000 samples")
+    {
+        const auto out = run(0.0);
+        for (int k = 0; k < 7; ++k)
+        {
+            const size_t s = static_cast<size_t>(k) * 6000;
+            CHECK(rmsOf(out, s + 200, s + 1300) > 0.02);
+            CHECK(rmsOf(out, s + 3500, s + 5900) < 1e-3); // after the release and the chorus delay
+        }
+    }
+}
+
 TEST_CASE("engine chord learn captures played notes and they still sound", "[arp]")
 {
     ERig r(256);

@@ -48,6 +48,10 @@ void processWith(RacsoProcessor& proc, std::initializer_list<juce::MidiMessage> 
     for (const auto& m : messages)
         midi.addEvent(m, 0);
     proc.processBlock(buffer, midi);
+    // The engine smooths 7-bit controllers over ~5 ms: let a step settle (12 blocks of 256 samples).
+    juce::MidiBuffer none;
+    for (int i = 0; i < 12; ++i)
+        proc.processBlock(buffer, none);
 }
 } // namespace
 

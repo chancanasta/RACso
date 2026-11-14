@@ -1,3 +1,4 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -276,14 +277,35 @@ TEST_CASE("malformed and future patches load safely", "[patch]")
         CHECK(patch->category == "User");
         const auto defaults = WaveBank::defaultCustomHarmonics();
         CHECK(patch->customHarmonics[0] == defaults[0]);
-        CHECK(patch->customHarmonics[2][0] == 0.5f);
-        CHECK(patch->customHarmonics[2][1] == 0.0f);
-        CHECK(patch->customHarmonics[2][2] == -16.0f);
+        CHECK(patch->customHarmonics[2][0] == 0.5f); // peak <= 1: kept as it is
+        CHECK(patch->customHarmonics[2][1] == 0.0f); // inf
+        CHECK(patch->customHarmonics[2][2] == 0.0f); // negatives become 0
         CHECK(patch->customHarmonics[2][31] == 0.0f);
         CHECK(static_cast<int>(patch->chordIntervals.size()) <= ChordMemory::kMaxIntervals);
         for (int i : patch->chordIntervals)
             CHECK((i >= 0 && i <= 127));
     }
+}
+
+// Final review I2: a stored row whose peak exceeds 1 (older presets, other tools) is scaled to a peak
+// of 1 with the same ratios instead of being clipped, so the editor shows it unclipped and the sound
+// (peak-normalised tables) does not change.
+TEST_CASE("patch rows with a peak above 1 load scaled to 1", "[patch]")
+{
+    const auto xml = juce::parseXML("<RACsoPatch version=\"1\" name=\"x\" category=\"Pad\"><Waves>"
+                                    "<W slot=\"7\" h=\"1 2 0.5 40 -3\"/></Waves></RACsoPatch>");
+    REQUIRE(xml != nullptr);
+    juce::String w;
+    const auto patch = patchFromXml(*xml, w);
+    REQUIRE(patch.has_value());
+    const auto& row = patch->customHarmonics[6];
+    CHECK(row[3] == 1.0f);
+    CHECK(std::abs(row[0] - 1.0f / 40.0f) < 1.0e-7f);
+    CHECK(std::abs(row[1] - 2.0f / 40.0f) < 1.0e-7f);
+    CHECK(std::abs(row[2] - 0.5f / 40.0f) < 1.0e-7f);
+    CHECK(row[4] == 0.0f);
+    for (size_t i = 5; i < row.size(); ++i)
+        CHECK(row[i] == 0.0f);
 }
 
 TEST_CASE("init preset restores every default", "[patch]")
@@ -704,4 +726,153 @@ TEST_CASE("settings persist typed values", "[patch][settings]")
         Settings s(f);
         CHECK(static_cast<int>(s.get("count", 11)) == 11);
     }
+}
+
+// Final review I1: while the host bypasses the plug-in its MIDI never reaches the engine. Notes
+// released during the bypass must not be left hanging (frozen, then resuming with a click and never
+// releasing) when the host un-bypasses, and stale FX tails must not resume either.
+TEST_CASE("host bypass mid-chord leaves no stuck notes", "[patch][bypass]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    constexpr int block = 256;
+    proc.prepareToPlay(48000.0, block);
+
+    juce::MidiBuffer chord;
+    for (const int n : { 60, 64, 67 })
+        chord.addEvent(juce::MidiMessage::noteOn(1, n, 0.9f), 0);
+    render(proc, 24000, block, nullptr, &chord);
+    REQUIRE(proc.engine().voices().activeVoiceCount() > 0);
+
+    // Bypassed: the chord is released while the host feeds processBlockBypassed.
+    juce::AudioBuffer<float> buf(2, block);
+    juce::MidiBuffer offs;
+    for (const int n : { 60, 64, 67 })
+        offs.addEvent(juce::MidiMessage::noteOff(1, n), 10);
+    proc.processBlockBypassed(buf, offs);
+    juce::MidiBuffer none;
+    for (int b = 0; b < 20; ++b)
+        proc.processBlockBypassed(buf, none);
+
+    // Un-bypassed: every voice is released at once (none keeps sounding or frozen).
+    std::vector<float> out;
+    render(proc, 9600, block, &out);
+    CHECK(proc.engine().voices().activeVoiceCount() == 0);
+    CHECK(proc.engine().voices().soundingNoteCount() == 0);
+    float last = 0.0f;
+    for (size_t i = out.size() - 480; i < out.size(); ++i)
+        last = std::max(last, std::abs(out[i]));
+    CHECK(last < 1.0e-4f); // silent again (-80 dB)
+
+    // The synth still plays normally afterwards.
+    juce::MidiBuffer again;
+    again.addEvent(juce::MidiMessage::noteOn(1, 62, 0.9f), 0);
+    std::vector<float> next;
+    render(proc, 4800, block, &next, &again);
+    CHECK(proc.engine().voices().activeVoiceCount() > 0);
+    float peak = 0.0f;
+    for (const float v : next)
+        peak = std::max(peak, std::abs(v));
+    CHECK(peak > 0.01f);
+}
+
+TEST_CASE("host bypass does not replay a stale reverb tail", "[patch][bypass]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    constexpr int block = 256;
+    proc.prepareToPlay(48000.0, block);
+    setParam(proc, pid::reverbOn, 1.0f);
+    setParam(proc, pid::reverbDecay, 8.0f);
+    setParam(proc, pid::reverbMix, 0.5f);
+    setParam(proc, pid::aenvRelease, 0.02f);
+
+    // A short note, then the voices are long gone but the reverb is still ringing.
+    juce::MidiBuffer on;
+    on.addEvent(juce::MidiMessage::noteOn(1, 60, 0.9f), 0);
+    on.addEvent(juce::MidiMessage::noteOff(1, 60), 4800);
+    render(proc, 9600, block, nullptr, &on);
+    std::vector<float> ringing;
+    render(proc, 9600, block, &ringing);
+    REQUIRE(proc.engine().voices().activeVoiceCount() == 0);
+    float before = 0.0f;
+    for (size_t i = ringing.size() - 4800; i < ringing.size(); ++i)
+        before = std::max(before, std::abs(ringing[i]));
+    INFO("reverb tail before the bypass " << before);
+    REQUIRE(before > 1.0e-3f);
+
+    juce::AudioBuffer<float> buf(2, block);
+    juce::MidiBuffer none;
+    for (int b = 0; b < 20; ++b)
+        proc.processBlockBypassed(buf, none);
+
+    std::vector<float> out;
+    render(proc, 4800, block, &out);
+    float after = 0.0f;
+    for (const float v : out)
+        after = std::max(after, std::abs(v));
+    INFO("max |out| after un-bypass " << after);
+    CHECK(after < 1.0e-5f);
+}
+
+// Final review M2: the host is told how long the sound can ring after the last note.
+TEST_CASE("tail length reflects release reverb and delay", "[patch]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    setParam(proc, pid::aenvRelease, 0.25f);
+    setParam(proc, pid::reverbOn, 0.0f);
+    setParam(proc, pid::delayOn, 0.0f);
+    CHECK(proc.getTailLengthSeconds() == Catch::Approx(0.25).margin(1.0e-3));
+
+    setParam(proc, pid::reverbOn, 1.0f);
+    setParam(proc, pid::reverbDecay, 8.0f);
+    CHECK(proc.getTailLengthSeconds() == Catch::Approx(8.25).margin(1.0e-3));
+
+    setParam(proc, pid::reverbOn, 0.0f);
+    setParam(proc, pid::delayOn, 1.0f);
+    setParam(proc, pid::delaySync, 0.0f);
+    setParam(proc, pid::delayTimeL, 0.5f);
+    setParam(proc, pid::delayTimeR, 0.25f);
+    setParam(proc, pid::delayFeedback, 0.5f);
+    // 0.5 s x (1 + 10 repeats to -60 dB) + release.
+    CHECK(proc.getTailLengthSeconds() == Catch::Approx(5.75).margin(1.0e-3));
+    setParam(proc, pid::delayFeedback, 0.0f);
+    CHECK(proc.getTailLengthSeconds() == Catch::Approx(0.75).margin(1.0e-3)); // a single repeat
+
+    setParam(proc, pid::reverbOn, 1.0f);
+    setParam(proc, pid::reverbDecay, 20.0f);
+    setParam(proc, pid::aenvRelease, 20.0f);
+    CHECK(proc.getTailLengthSeconds() == Catch::Approx(30.0)); // capped
+}
+
+// Final review M5: recalling a state whose preset name is not in the bank must not keep the previous
+// preset's category; the recalled patch's own category is used.
+TEST_CASE("state recall of an unknown preset name takes the patch's category", "[patch]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    int bass = -1;
+    for (int i = 0; i < proc.presets().size() && bass < 0; ++i)
+        if (proc.presets().at(i).category == "Bass")
+            bass = i;
+    REQUIRE(bass >= 0);
+    REQUIRE(proc.presets().load(bass));
+    REQUIRE(proc.presets().currentCategory() == "Bass");
+
+    const auto xml = patchToXml(proc.capturePatch("Not In The Bank", "Lead"));
+    juce::MemoryBlock state;
+    juce::AudioProcessor::copyXmlToBinary(*xml, state);
+    proc.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    CHECK(proc.presets().current() == -1);
+    CHECK(proc.presets().currentName() == "Not In The Bank");
+    CHECK(proc.presets().currentCategory() == "Lead");
+
+    REQUIRE(proc.presets().load(bass));
+    proc.presets().setCurrentByName("Also Unknown");
+    CHECK(proc.presets().currentCategory().isEmpty());
 }

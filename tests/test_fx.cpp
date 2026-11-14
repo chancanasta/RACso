@@ -13,6 +13,7 @@
 
 #include "TestProcessor.h"
 #include "dsp/Engine.h"
+#include "dsp/FloatChecks.h"
 #include "dsp/ParamSnapshot.h"
 #include "dsp/Params.h"
 #include "dsp/fx/Chorus.h"
@@ -25,14 +26,9 @@ using namespace racso;
 
 namespace
 {
-bool isFiniteBits(float v)
-{
-    return (std::bit_cast<std::uint32_t>(v) & 0x7f800000u) != 0x7f800000u;
-}
-
 bool allFinite(const std::vector<float>& x)
 {
-    return std::all_of(x.begin(), x.end(), isFiniteBits);
+    return std::all_of(x.begin(), x.end(), [](float v) { return isFiniteBits(v); }); // racso::isFiniteBits
 }
 
 double rms(const std::vector<float>& x, size_t from = 0, size_t to = 0)
@@ -737,7 +733,7 @@ TEST_CASE("engine delay produces a delayed copy of the note", "[fx][engine]")
     REQUIRE(err < 1.0e-4f);
 }
 
-TEST_CASE("engine delay sync follows internal tempo then host tempo", "[fx][engine]")
+TEST_CASE("engine delay sync follows the host tempo, else the internal tempo", "[fx][engine]")
 {
     std::vector<float> dry;
     {
@@ -766,8 +762,9 @@ TEST_CASE("engine delay sync follows internal tempo then host tempo", "[fx][engi
         INFO("host " << hostPlaying << " bpm " << bpm << " lag " << lag << " err " << err);
         REQUIRE(err < 1.0e-4f);
     };
-    check(false, 90.0, 12000); // internal 120 bpm: 1/8 = 0.25 s
-    check(true, 60.0, 24000);  // host 60 bpm: 1/8 = 0.5 s
+    check(false, 0.0, 12000);  // no host tempo: internal 120 bpm, 1/8 = 0.25 s
+    check(false, 90.0, 16000); // host stopped but at 90 bpm: 1/8 = 1/3 s (final review I3)
+    check(true, 60.0, 24000);  // host playing at 60 bpm: 1/8 = 0.5 s
 }
 
 TEST_CASE("engine fx chain stays finite with everything on and the reverb rings after note off", "[fx][engine]")
