@@ -16,10 +16,6 @@ namespace racso
 namespace
 {
 constexpr const char* kRootTag = "RACsoPatch";
-// Sanity bound only: tables are peak-normalised, so the scale of a recipe does not matter (the
-// default recipes reach ~2).
-constexpr float kMaxHarmonicMagnitude = 16.0f;
-
 juce::String floatToString(float v)
 {
     char buf[64];
@@ -170,7 +166,8 @@ std::optional<Patch> patchFromXml(const juce::XmlElement& xml, juce::String& war
             dst.fill(0.0f);
             const auto t = tokens(e->getStringAttribute("h"));
             for (int i = 0; i < std::min(t.size(), static_cast<int>(dst.size())); ++i)
-                dst[static_cast<size_t>(i)] = std::clamp(parseFloat(t[i]).value_or(0.0f), -kMaxHarmonicMagnitude, kMaxHarmonicMagnitude);
+                dst[static_cast<size_t>(i)] = parseFloat(t[i]).value_or(0.0f);
+            limitHarmonicPeak(dst); // negatives -> 0; a peak above 1 is scaled to 1 (same sound)
         }
 
     if (const auto* chord = xml.getChildByName("Chord"))

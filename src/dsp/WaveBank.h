@@ -34,6 +34,12 @@ private:
     static inline std::atomic<int> live_{0};
 };
 
+// Harmonic recipes are kept with a peak of at most 1 (the editor's bar range). The tables are
+// peak-normalised, so scaling a whole recipe never changes the sound. Negative and non-finite
+// harmonics become 0; a recipe whose largest harmonic exceeds 1 is scaled by 1 / peak (so its
+// peak becomes exactly 1, ratios kept); a recipe with a peak of at most 1 is left unchanged.
+void limitHarmonicPeak(std::array<float, kCustomHarmonics>& harmonics) noexcept;
+
 // Builds the eight tables for the given harmonic recipes (message thread, allocates).
 std::unique_ptr<CustomWaveSet> makeCustomWaveSet(const CustomWaveSet::Harmonics& harmonics);
 
@@ -122,7 +128,7 @@ public:
     int ownedSetCount() const;
 
     // Eight original harmonic recipes (soft saw, hollow, organ, bell, reed, formant, bright
-    // pad, tri-comb), each with at least one non-zero harmonic.
+    // pad, tri-comb), each with at least one non-zero harmonic and normalised to a peak of exactly 1.
     static CustomWaveSet::Harmonics defaultCustomHarmonics();
 
 private:

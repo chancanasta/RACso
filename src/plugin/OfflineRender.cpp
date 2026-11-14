@@ -5,6 +5,7 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include "dsp/FloatChecks.h"
 #include "dsp/Limiter.h"
 #include "plugin/PluginProcessor.h"
 
@@ -81,7 +82,7 @@ RenderStats renderNotes(RacsoProcessor& proc, const RenderOptions& opts, juce::A
             double& sum = ch == 0 ? sumL : sumR;
             for (int i = 0; i < n; ++i)
             {
-                if (!std::isfinite(d[i]))
+                if (!isFiniteBits(d[i])) // not std::isfinite: robust against fast-math folding
                 {
                     ++st.nonFinite;
                     continue;

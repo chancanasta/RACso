@@ -3,6 +3,7 @@ add_library(racso_dsp STATIC
     Arpeggiator.h
     ChordMemory.cpp
     ChordMemory.h
+    FloatChecks.h
     HostTransport.h
     fx/Chorus.cpp
     fx/Chorus.h

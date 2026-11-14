@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "dsp/FloatChecks.h"
+
 namespace racso
 {
 namespace
@@ -22,11 +24,17 @@ const BasicTables& basicTables()
 
 using Row = std::array<float, kCustomHarmonics>;
 
+// The recipes are evaluated in double precision and rounded to float once: std::pow / std::exp in
+// float differ in the last bit between compiler settings (Debug vs Release, /fp:fast), which would
+// make the defaults differ from the values stored in Init.racso. In double the chance that two
+// builds round to different floats is negligible.
+constexpr double dbl(int n) { return static_cast<double>(n); }
+
 Row softSaw()
 {
     Row r{};
     for (int n = 1; n <= kCustomHarmonics; ++n)
-        r[static_cast<size_t>(n - 1)] = 1.0f / std::pow(static_cast<float>(n), 1.4f);
+        r[static_cast<size_t>(n - 1)] = static_cast<float>(1.0 / std::pow(dbl(n), 1.4));
     return r;
 }
 
@@ -35,7 +43,7 @@ Row hollow()
 {
     Row r{};
     for (int n = 1; n <= kCustomHarmonics; n += 2)
-        r[static_cast<size_t>(n - 1)] = (n % 4 == 1 ? 1.0f : 0.55f) / static_cast<float>(n);
+        r[static_cast<size_t>(n - 1)] = static_cast<float>((n % 4 == 1 ? 1.0 : 0.55) / dbl(n));
     return r;
 }
 
@@ -75,8 +83,7 @@ Row reed()
 {
     Row r{};
     for (int n = 1; n <= kCustomHarmonics; ++n)
-        r[static_cast<size_t>(n - 1)] = (n % 2 == 1 ? 1.0f / std::pow(static_cast<float>(n), 0.9f)
-                                                    : 0.12f / static_cast<float>(n));
+        r[static_cast<size_t>(n - 1)] = static_cast<float>(n % 2 == 1 ? 1.0 / std::pow(dbl(n), 0.9) : 0.12 / dbl(n));
     return r;
 }
 
@@ -86,10 +93,10 @@ Row formant()
     Row r{};
     for (int n = 1; n <= kCustomHarmonics; ++n)
     {
-        const float x = static_cast<float>(n);
-        const float bump1 = std::exp(-0.5f * (x - 3.5f) * (x - 3.5f) / 1.2f);
-        const float bump2 = std::exp(-0.5f * (x - 10.0f) * (x - 10.0f) / 3.0f);
-        r[static_cast<size_t>(n - 1)] = 0.8f / x + 0.7f * bump1 + 0.4f * bump2;
+        const double x = dbl(n);
+        const double bump1 = std::exp(-0.5 * (x - 3.5) * (x - 3.5) / 1.2);
+        const double bump2 = std::exp(-0.5 * (x - 10.0) * (x - 10.0) / 3.0);
+        r[static_cast<size_t>(n - 1)] = static_cast<float>(0.8 / x + 0.7 * bump1 + 0.4 * bump2);
     }
     return r;
 }
@@ -100,8 +107,8 @@ Row brightPad()
     Row r{};
     for (int n = 1; n <= kCustomHarmonics; ++n)
     {
-        const float x = static_cast<float>(n);
-        r[static_cast<size_t>(n - 1)] = std::sqrt(x) / (1.0f + (x / 12.0f) * (x / 12.0f));
+        const double x = dbl(n);
+        r[static_cast<size_t>(n - 1)] = static_cast<float>(std::sqrt(x) / (1.0 + (x / 12.0) * (x / 12.0)));
     }
     return r;
 }
@@ -111,10 +118,36 @@ Row triComb()
 {
     Row r{};
     for (int n = 1; n <= kCustomHarmonics; n += 3)
-        r[static_cast<size_t>(n - 1)] = 1.0f / std::sqrt(static_cast<float>(n));
+        r[static_cast<size_t>(n - 1)] = static_cast<float>(1.0 / std::sqrt(dbl(n)));
+    return r;
+}
+// Scales a non-zero recipe so its peak is exactly 1.
+Row peakOne(Row r)
+{
+    float peak = 0.0f;
+    for (const float v : r)
+        peak = std::max(peak, v);
+    if (peak > 0.0f)
+        for (auto& v : r)
+            v = v == peak ? 1.0f : std::min(1.0f, static_cast<float>(static_cast<double>(v) / static_cast<double>(peak)));
     return r;
 }
 } // namespace
+
+void limitHarmonicPeak(std::array<float, kCustomHarmonics>& harmonics) noexcept
+{
+    float peak = 0.0f;
+    for (auto& v : harmonics)
+    {
+        if (!isFiniteBits(v) || v < 0.0f)
+            v = 0.0f;
+        peak = std::max(peak, v);
+    }
+    if (peak <= 1.0f)
+        return;
+    for (auto& v : harmonics)
+        v = v == peak ? 1.0f : std::min(1.0f, v / peak);
+}
 
 std::unique_ptr<CustomWaveSet> makeCustomWaveSet(const CustomWaveSet::Harmonics& harmonics)
 {
@@ -263,6 +296,7 @@ int WaveBank::ownedSetCount() const
 
 CustomWaveSet::Harmonics WaveBank::defaultCustomHarmonics()
 {
-    return {softSaw(), hollow(), organ(), bell(), reed(), formant(), brightPad(), triComb()};
+    return {peakOne(softSaw()), peakOne(hollow()),  peakOne(organ()),     peakOne(bell()),
+            peakOne(reed()),    peakOne(formant()), peakOne(brightPad()), peakOne(triComb())};
 }
 } // namespace racso

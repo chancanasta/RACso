@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "dsp/FloatChecks.h"
+
 namespace racso
 {
 void Oscillator::reset(double phase01) noexcept
@@ -95,6 +97,10 @@ float Oscillator::process(double phaseInc) noexcept
     if (table_ == nullptr) // setWave() was never called
         return 0.f;
 
+    // A NaN / Inf increment (bad pitch input) would poison the phase for good: treat it as 0.
+    // (isFiniteBits survives /fp:fast, where std::isfinite may be folded away.)
+    if (!isFiniteBits(phaseInc))
+        phaseInc = 0.0;
     phaseInc = std::max(phaseInc, 0.0);
     if (phaseInc != cachedInc_)
     {

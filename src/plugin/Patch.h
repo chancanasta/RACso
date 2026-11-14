@@ -50,7 +50,8 @@ std::unique_ptr<juce::XmlElement> patchToXml(const Patch&);
 // version > kPatchFormatVersion: known parameters are loaded and `warning` is set. Unknown
 // parameter IDs and unparsable / non-finite values are skipped; missing parameters are simply
 // absent (applyPatch() resets them to their defaults); missing wave slots keep the default
-// recipes; harmonics are clamped to [-16, 16] (tables are peak-normalised); at most 8 chord
+// recipes; harmonics go through limitHarmonicPeak (negatives -> 0, a row whose peak exceeds 1 is
+// scaled to a peak of 1: same sound, since tables are peak-normalised); at most 8 chord
 // intervals are kept, each 0..127.
 std::optional<Patch> patchFromXml(const juce::XmlElement&, juce::String& warning);
 

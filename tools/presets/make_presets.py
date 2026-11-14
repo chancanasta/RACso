@@ -508,6 +508,12 @@ def write_patch(p, base_params, base_waves, trims):
     waves = dict(base_waves)
     for slot, recipe in p["waves"].items():
         waves[slot] = WAVES[recipe]
+    # Every stored row peaks at exactly 1 at most (the harmonic editor's bar range; the tables are
+    # peak-normalised, so scaling a row never changes the sound). Mirrors limitHarmonicPeak() in C++.
+    for slot, row in waves.items():
+        peak = max(row)
+        if peak > 1.0:
+            waves[slot] = [1.0 if x == peak else min(1.0, x / peak) for x in row]
 
     root = ET.Element("RACsoPatch", {"version": "1", "name": p["name"], "category": p["category"], "author": AUTHOR})
     pe = ET.SubElement(root, "Params")

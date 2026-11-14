@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "dsp/FloatChecks.h"
+
 namespace racso
 {
 // Output safety limiter (stereo-linked, no lookahead).
@@ -13,7 +15,8 @@ namespace racso
 //     f(e) = t + (c - t) * tanh((e - t) / (c - t))
 // (slope 1 at the threshold, asymptotic to the ceiling c = -0.1 dBFS) and the gain is f(e) / e.
 // Because the envelope never falls below the current peak, |out| <= f(env) < c: the output can
-// never reach 0 dBFS, even for the 3-6x peaks of a self-oscillating filter.
+// never reach 0 dBFS, even for the 3-6x peaks of a self-oscillating filter. Non-finite samples are
+// replaced by 0.
 class SafetyLimiter
 {
 public:
@@ -33,6 +36,13 @@ public:
         constexpr float range = kCeiling - kThreshold;
         for (int i = 0; i < n; ++i)
         {
+            // A non-finite sample (a runaway filter, a bad host buffer) becomes silence: it must not
+            // drive the envelope to infinity or turn into NaN through inf * 0. (isFiniteBits keeps
+            // working under /fp:fast, where std::isfinite may be folded away.)
+            if (!isFiniteBits(L[i]))
+                L[i] = 0.0f;
+            if (!isFiniteBits(R[i]))
+                R[i] = 0.0f;
             const float a = std::max(std::abs(L[i]), std::abs(R[i]));
             env_ = std::max(a, env_ * releaseCoef_);
             if (env_ <= kThreshold)
