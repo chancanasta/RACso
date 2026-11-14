@@ -1,6 +1,7 @@
 #include "dsp/ChordMemory.h"
 
 #include <algorithm>
+#include <thread>
 
 namespace racso
 {
@@ -52,8 +53,30 @@ void ChordMemory::setIntervals(std::vector<int> v)
 void ChordMemory::publish(const int* data, int n) noexcept
 {
     const int next = 1 - active_.load(std::memory_order_relaxed);
+    seq_.fetch_add(1, std::memory_order_seq_cst); // odd: writing
     buf_[static_cast<size_t>(next)].assign(data, data + n); // within the reserved capacity: no allocation
-    active_.store(next, std::memory_order_release);
+    active_.store(next, std::memory_order_seq_cst);
+    seq_.fetch_add(1, std::memory_order_seq_cst); // even: stable
+}
+
+std::vector<int> ChordMemory::copyIntervals() const
+{
+    int tmp[kMaxIntervals];
+    int n = 0;
+    for (;;)
+    {
+        const unsigned before = seq_.load(std::memory_order_seq_cst);
+        if ((before & 1u) == 0u)
+        {
+            const auto& b = buf_[static_cast<size_t>(active_.load(std::memory_order_seq_cst))];
+            n = std::min(static_cast<int>(b.size()), kMaxIntervals);
+            std::copy(b.data(), b.data() + n, tmp);
+            if (seq_.load(std::memory_order_seq_cst) == before)
+                break;
+        }
+        std::this_thread::yield();
+    }
+    return std::vector<int>(tmp, tmp + n);
 }
 
 void ChordMemory::expand(int note, std::vector<int>& out) const

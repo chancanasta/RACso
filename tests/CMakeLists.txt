@@ -11,9 +11,10 @@ add_executable(racso_tests
     test_modmatrix.cpp
     test_engine.cpp
     test_arp.cpp
-    test_fx.cpp)
+    test_fx.cpp
+    test_patch.cpp)
 
-target_link_libraries(racso_tests PRIVATE racso_dsp Catch2::Catch2WithMain)
+target_link_libraries(racso_tests PRIVATE racso_dsp racso_plugin_core Catch2::Catch2WithMain)
 racso_apply_flags(racso_tests)
 
 include(CTest)

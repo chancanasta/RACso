@@ -142,6 +142,7 @@ void WaveBank::publishCustom(std::unique_ptr<CustomWaveSet> set)
     if (set == nullptr)
         return;
 
+    const std::lock_guard<std::mutex> lock(mutex_);
     custom_.store(set.get(), std::memory_order_release);
     if (current_ != nullptr)
         retired_.push_back(std::move(current_));
@@ -151,8 +152,15 @@ void WaveBank::publishCustom(std::unique_ptr<CustomWaveSet> set)
 void WaveBank::collectGarbage()
 {
     // Keep the newest retired set (the immediately previous publish); free the older ones.
+    const std::lock_guard<std::mutex> lock(mutex_);
     if (retired_.size() > 1)
         retired_.erase(retired_.begin(), retired_.end() - 1);
+}
+
+CustomWaveSet::Harmonics WaveBank::customHarmonics() const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return current_->harmonics;
 }
 
 CustomWaveSet::Harmonics WaveBank::defaultCustomHarmonics()

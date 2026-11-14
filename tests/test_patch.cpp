@@ -1,0 +1,536 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <random>
+#include <vector>
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include "dsp/ChordMemory.h"
+#include "dsp/Params.h"
+#include "dsp/VoiceManager.h"
+#include "dsp/WaveBank.h"
+#include "plugin/Patch.h"
+#include "plugin/PluginProcessor.h"
+#include "plugin/PresetManager.h"
+#include "plugin/Settings.h"
+
+using namespace racso;
+
+namespace
+{
+// A fresh, empty temp folder that is removed again at scope exit.
+struct TempDir
+{
+    TempDir()
+        : dir(juce::File::getSpecialLocation(juce::File::tempDirectory)
+                  .getChildFile("racso_patch_test_" + juce::String::toHexString(juce::Random::getSystemRandom().nextInt64())))
+    {
+        dir.createDirectory();
+    }
+    ~TempDir() { dir.deleteRecursively(); }
+    juce::File dir;
+};
+
+juce::RangedAudioParameter* ranged(juce::AudioProcessorParameter* p)
+{
+    return dynamic_cast<juce::RangedAudioParameter*>(p);
+}
+
+bool isDiscrete(const juce::RangedAudioParameter& p)
+{
+    return dynamic_cast<const juce::AudioParameterChoice*>(&p) != nullptr
+        || dynamic_cast<const juce::AudioParameterInt*>(&p) != nullptr
+        || dynamic_cast<const juce::AudioParameterBool*>(&p) != nullptr;
+}
+
+void randomiseParams(juce::AudioProcessor& proc, uint32_t seed)
+{
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(0.0f, 1.0f);
+    for (auto* p : proc.getParameters())
+        p->setValueNotifyingHost(u(rng));
+}
+
+void setParam(RacsoProcessor& proc, const juce::String& id, float denorm)
+{
+    auto* p = proc.apvts.getParameter(id);
+    REQUIRE(p != nullptr);
+    p->setValueNotifyingHost(p->convertTo0to1(denorm));
+}
+
+float getParam(RacsoProcessor& proc, const juce::String& id)
+{
+    auto* p = proc.apvts.getParameter(id);
+    REQUIRE(p != nullptr);
+    return p->convertFrom0to1(p->getValue());
+}
+
+bool closeRel(float a, float b, float tol = 1e-6f)
+{
+    return std::abs(a - b) <= tol * std::max(1.0f, std::abs(a));
+}
+
+juce::String patchXmlString(int version, const juce::String& paramsXml)
+{
+    return "<?xml version=\"1.0\"?><RACsoPatch version=\"" + juce::String(version)
+         + "\" name=\"Test\" category=\"Lead\" author=\"me\"><Params>" + paramsXml + "</Params></RACsoPatch>";
+}
+
+void render(RacsoProcessor& proc, int numSamples, int block, std::vector<float>* outL = nullptr,
+            juce::MidiBuffer* firstMidi = nullptr)
+{
+    juce::AudioBuffer<float> buf(2, block);
+    juce::MidiBuffer empty;
+    for (int done = 0; done < numSamples; done += block)
+    {
+        const int n = std::min(block, numSamples - done);
+        buf.setSize(2, n, false, false, true);
+        juce::MidiBuffer& midi = (done == 0 && firstMidi != nullptr) ? *firstMidi : empty;
+        proc.processBlock(buf, midi);
+        empty.clear();
+        if (outL != nullptr)
+            for (int i = 0; i < n; ++i)
+                outL->push_back(buf.getSample(0, i));
+    }
+}
+} // namespace
+
+TEST_CASE("patch xml round trip", "[patch]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    randomiseParams(proc, 1234u);
+
+    std::mt19937 rng(99u);
+    std::uniform_real_distribution<float> u(0.0f, 1.0f);
+    Patch src = capturePatch(proc.apvts, proc.waveBank(), proc.chordMemory(), "Round & \"Trip\" <1>", "Lead");
+    src.author = "Tester";
+    for (auto& slot : src.customHarmonics)
+        for (auto& h : slot)
+            h = u(rng);
+    src.chordIntervals = { 0, 3, 7, 10, 14 };
+
+    REQUIRE(src.params.size() == static_cast<size_t>(kParameterCount));
+
+    const auto xml = patchToXml(src);
+    REQUIRE(xml != nullptr);
+    CHECK(xml->hasTagName("RACsoPatch"));
+    CHECK(xml->getIntAttribute("version") == 1);
+
+    // Through text, like a file on disk.
+    const auto reparsed = juce::parseXML(xml->toString());
+    REQUIRE(reparsed != nullptr);
+    juce::String warning;
+    const auto dst = patchFromXml(*reparsed, warning);
+    REQUIRE(dst.has_value());
+    CHECK(warning.isEmpty());
+    CHECK(dst->name == src.name);
+    CHECK(dst->category == "Lead");
+    CHECK(dst->author == "Tester");
+    CHECK(dst->formatVersion == 1);
+    CHECK(dst->chordIntervals == src.chordIntervals);
+    REQUIRE(dst->params.size() == src.params.size());
+
+    for (auto* p : proc.getParameters())
+    {
+        auto* rp = ranged(p);
+        REQUIRE(rp != nullptr);
+        const auto it = dst->params.find(rp->paramID);
+        REQUIRE(it != dst->params.end());
+        const float want = src.params.at(rp->paramID);
+        INFO(rp->paramID);
+        if (isDiscrete(*rp))
+            CHECK(it->second == want);
+        else
+            CHECK(closeRel(it->second, want));
+    }
+    for (size_t s = 0; s < src.customHarmonics.size(); ++s)
+        for (size_t h = 0; h < src.customHarmonics[s].size(); ++h)
+            CHECK(closeRel(dst->customHarmonics[s][h], src.customHarmonics[s][h]));
+}
+
+TEST_CASE("state round trip through processor", "[patch]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor a(tmp.dir);
+    REQUIRE(a.presets().size() >= 1);
+    REQUIRE(a.presets().load(0)); // "Init"
+    randomiseParams(a, 777u);     // tweaks on top of the loaded preset
+    a.chordMemory().setIntervals({ 0, 4, 7 });
+    auto harm = WaveBank::defaultCustomHarmonics();
+    harm[2][5] = 0.625f;
+    Patch withWave = capturePatch(a.apvts, a.waveBank(), a.chordMemory(), "x", "User");
+    withWave.customHarmonics = harm;
+    a.applyPatch(withWave); // same params, new wave recipe
+
+    juce::MemoryBlock state;
+    a.getStateInformation(state);
+    REQUIRE(state.getSize() > 0);
+
+    RacsoProcessor b(tmp.dir);
+    b.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+
+    const auto& pa = a.getParameters();
+    const auto& pb = b.getParameters();
+    REQUIRE(pa.size() == pb.size());
+    for (int i = 0; i < pa.size(); ++i)
+    {
+        INFO(ranged(pa[i])->paramID);
+        CHECK(std::abs(pa[i]->getValue() - pb[i]->getValue()) <= 1e-6f);
+    }
+    CHECK(b.presets().currentName() == "Init");
+    CHECK(b.presets().current() == 0);
+    CHECK(b.chordMemory().copyIntervals() == std::vector<int>{ 0, 4, 7 });
+    CHECK(b.waveBank().customHarmonics()[2][5] == 0.625f);
+}
+
+TEST_CASE("malformed and future patches load safely", "[patch]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+
+    SECTION("garbage bytes")
+    {
+        std::vector<char> junk(4096);
+        std::mt19937 rng(5u);
+        for (auto& c : junk)
+            c = static_cast<char>(rng() & 0xff);
+        setParam(proc, pid::fltCutoff, 1500.0f);
+        REQUIRE_NOTHROW(proc.setStateInformation(junk.data(), static_cast<int>(junk.size())));
+        REQUIRE_NOTHROW(proc.setStateInformation(nullptr, 0));
+        CHECK(std::abs(getParam(proc, pid::fltCutoff) - 1500.0f) < 1.0f); // untouched
+
+        const auto parsed = juce::parseXML(juce::String::fromUTF8(junk.data(), static_cast<int>(junk.size())));
+        if (parsed != nullptr)
+        {
+            juce::String w;
+            CHECK_FALSE(patchFromXml(*parsed, w).has_value());
+        }
+    }
+
+    SECTION("wrong root")
+    {
+        const auto xml = juce::parseXML("<SomethingElse version=\"1\"><Params/></SomethingElse>");
+        REQUIRE(xml != nullptr);
+        juce::String w;
+        CHECK_FALSE(patchFromXml(*xml, w).has_value());
+    }
+
+    SECTION("future version: known IDs load, unknown ignored, warning set")
+    {
+        const auto xml = juce::parseXML(patchXmlString(
+            9, "<P id=\"flt.cutoff\" v=\"1234\"/><P id=\"future.thing\" v=\"3\"/><P id=\"mix.ring\" v=\"nan\"/>"
+               "<P id=\"mix.noise\" v=\"abc\"/>"));
+        REQUIRE(xml != nullptr);
+        juce::String w;
+        const auto patch = patchFromXml(*xml, w);
+        REQUIRE(patch.has_value());
+        CHECK(w.isNotEmpty());
+        CHECK(patch->formatVersion == 9);
+        CHECK(patch->params.count("flt.cutoff") == 1);
+        CHECK(patch->params.count("future.thing") == 0);
+        CHECK(patch->params.count("mix.ring") == 0);  // non-finite value dropped
+        CHECK(patch->params.count("mix.noise") == 0); // unparsable value dropped
+
+        proc.applyPatch(*patch);
+        CHECK(std::abs(getParam(proc, pid::fltCutoff) - 1234.0f) < 1.0f);
+    }
+
+    SECTION("missing params take their defaults")
+    {
+        auto* ring = proc.apvts.getParameter(pid::mixRing);
+        ring->setValueNotifyingHost(ring->getDefaultValue() < 0.5f ? 0.9f : 0.1f);
+        const auto xml = juce::parseXML(patchXmlString(1, "<P id=\"flt.cutoff\" v=\"800\"/>"));
+        REQUIRE(xml != nullptr);
+        juce::String w;
+        const auto patch = patchFromXml(*xml, w);
+        REQUIRE(patch.has_value());
+        CHECK(w.isEmpty());
+        proc.applyPatch(*patch);
+        CHECK(ring->getValue() == ring->getDefaultValue());
+        CHECK(std::abs(getParam(proc, pid::fltCutoff) - 800.0f) < 1.0f);
+        // Missing <Waves> / <Chord>: default recipes, no chord.
+        CHECK(proc.waveBank().customHarmonics() == WaveBank::defaultCustomHarmonics());
+        CHECK(proc.chordMemory().copyIntervals().empty());
+    }
+
+    SECTION("bad waves and chord data are sanitised")
+    {
+        const auto xml = juce::parseXML(
+            "<RACsoPatch version=\"1\" name=\"x\" category=\"Nonsense\"><Waves><W slot=\"0\" h=\"1 1\"/>"
+            "<W slot=\"3\" h=\"0.5 inf -70 junk\"/><W slot=\"99\" h=\"1\"/></Waves>"
+            "<Chord i=\"0 4 x 7 300 -2 1 2 3 5 6\"/></RACsoPatch>");
+        REQUIRE(xml != nullptr);
+        juce::String w;
+        const auto patch = patchFromXml(*xml, w);
+        REQUIRE(patch.has_value());
+        CHECK(patch->category == "User");
+        const auto defaults = WaveBank::defaultCustomHarmonics();
+        CHECK(patch->customHarmonics[0] == defaults[0]);
+        CHECK(patch->customHarmonics[2][0] == 0.5f);
+        CHECK(patch->customHarmonics[2][1] == 0.0f);
+        CHECK(patch->customHarmonics[2][2] == -16.0f);
+        CHECK(patch->customHarmonics[2][31] == 0.0f);
+        CHECK(static_cast<int>(patch->chordIntervals.size()) <= ChordMemory::kMaxIntervals);
+        for (int i : patch->chordIntervals)
+            CHECK((i >= 0 && i <= 127));
+    }
+}
+
+TEST_CASE("init preset restores every default", "[patch]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    REQUIRE(proc.presets().size() >= 1);
+    CHECK(proc.presets().at(0).name == "Init");
+    CHECK(proc.presets().at(0).factory);
+    randomiseParams(proc, 42u);
+    Patch odd = proc.capturePatch("odd", "User");
+    odd.customHarmonics[0].fill(0.25f);
+    odd.chordIntervals = { 0, 5 };
+    proc.applyPatch(odd);
+    REQUIRE(proc.presets().load(0));
+    for (auto* p : proc.getParameters())
+    {
+        INFO(ranged(p)->paramID);
+        CHECK(std::abs(p->getValue() - p->getDefaultValue()) <= 1e-6f);
+    }
+    CHECK(proc.waveBank().customHarmonics() == WaveBank::defaultCustomHarmonics());
+    CHECK(proc.chordMemory().copyIntervals().empty());
+    CHECK(proc.presets().lastWarning().isEmpty());
+}
+
+TEST_CASE("user preset save list delete", "[patch]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    auto& pm = proc.presets();
+    CHECK(pm.userFolder() == tmp.dir);
+    const int nFactory = pm.size();
+    REQUIRE(nFactory >= 1);
+
+    REQUIRE(pm.saveUser("Zed", "Lead"));
+    REQUIRE(pm.saveUser("Alpha", "Pad"));
+    REQUIRE(pm.size() == nFactory + 2);
+    CHECK(pm.at(nFactory).name == "Alpha");
+    CHECK(pm.at(nFactory + 1).name == "Zed");
+    CHECK_FALSE(pm.at(nFactory).factory);
+    CHECK(pm.at(nFactory).category == "Pad");
+    CHECK(pm.at(nFactory).file == tmp.dir.getChildFile("Alpha.racso"));
+    CHECK(pm.indexOf("Zed") == nFactory + 1);
+    CHECK(pm.indexOf("Nope") == -1);
+
+    // A fresh manager on the same folder sees the same list.
+    PresetManager other([](const Patch&) {}, [](const juce::String& n, const juce::String& c) {
+        Patch p;
+        p.name = n;
+        p.category = c;
+        return p;
+    }, tmp.dir);
+    other.scan();
+    REQUIRE(other.size() == nFactory + 2);
+    CHECK(other.at(nFactory + 1).name == "Zed");
+
+    SECTION("rename")
+    {
+        REQUIRE(pm.renameUser(nFactory, "Beta"));
+        CHECK(pm.at(nFactory).name == "Beta");
+        CHECK(pm.at(nFactory + 1).name == "Zed");
+        CHECK(tmp.dir.getChildFile("Beta.racso").existsAsFile());
+        CHECK_FALSE(tmp.dir.getChildFile("Alpha.racso").existsAsFile());
+        const auto xml = juce::parseXML(tmp.dir.getChildFile("Beta.racso"));
+        REQUIRE(xml != nullptr);
+        CHECK(xml->getStringAttribute("name") == "Beta");
+        CHECK_FALSE(pm.renameUser(nFactory, "Zed")); // name taken
+        CHECK_FALSE(pm.renameUser(0, "Hacked"));     // factory presets are read-only
+        CHECK_FALSE(pm.renameUser(nFactory, "  "));  // empty name
+    }
+
+    SECTION("delete")
+    {
+        REQUIRE(pm.deleteUser(nFactory + 1));
+        CHECK(pm.size() == nFactory + 1);
+        CHECK_FALSE(tmp.dir.getChildFile("Zed.racso").exists());
+        CHECK_FALSE(pm.deleteUser(0)); // factory
+        CHECK_FALSE(pm.deleteUser(99));
+        CHECK(pm.size() == nFactory + 1);
+    }
+
+    SECTION("load and next / previous")
+    {
+        setParam(proc, pid::fltCutoff, 640.0f);
+        REQUIRE(pm.saveUser("Alpha", "Pad")); // overwrite
+        setParam(proc, pid::fltCutoff, 9000.0f);
+        REQUIRE(pm.load(pm.indexOf("Alpha")));
+        CHECK(std::abs(getParam(proc, pid::fltCutoff) - 640.0f) < 1.0f);
+        CHECK(pm.current() == nFactory);
+        CHECK(pm.currentName() == "Alpha");
+        pm.next();
+        CHECK(pm.current() == nFactory + 1);
+        pm.next();
+        CHECK(pm.current() == 0); // wraps
+        pm.previous();
+        CHECK(pm.current() == nFactory + 1);
+        CHECK_FALSE(pm.load(-1));
+        CHECK_FALSE(pm.load(pm.size()));
+    }
+
+    SECTION("unwritable folder")
+    {
+        // A folder that cannot be created (its parent is a regular file).
+        const auto blocker = tmp.dir.getChildFile("blocker.txt");
+        REQUIRE(blocker.replaceWithText("x"));
+        PresetManager ro([](const Patch&) {}, [](const juce::String& n, const juce::String& c) {
+            Patch p;
+            p.name = n;
+            p.category = c;
+            return p;
+        }, blocker.getChildFile("Presets"));
+        ro.scan();
+        CHECK_FALSE(ro.saveUser("Nope", "User"));
+
+        // A read-only existing preset cannot be overwritten.
+        const auto zed = tmp.dir.getChildFile("Zed.racso");
+        REQUIRE(zed.setReadOnly(true));
+        CHECK_FALSE(pm.saveUser("Zed", "Lead"));
+        zed.setReadOnly(false);
+    }
+}
+
+TEST_CASE("program change maps factory then user", "[patch]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    proc.prepareToPlay(48000.0, 256);
+    auto& pm = proc.presets();
+    const int nFactory = pm.size();
+
+    setParam(proc, pid::fltCutoff, 500.0f);
+    REQUIRE(pm.saveUser("A user", "User"));
+    setParam(proc, pid::fltCutoff, 5000.0f);
+    REQUIRE(pm.saveUser("B user", "User"));
+    setParam(proc, pid::fltCutoff, 2000.0f);
+    REQUIRE(pm.size() == nFactory + 2);
+
+    // Program change N+1 arrives in processBlock; loading happens on the message thread.
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::programChange(1, nFactory + 1), 0);
+    render(proc, 256, 256, nullptr, &midi);
+    CHECK(std::abs(getParam(proc, pid::fltCutoff) - 2000.0f) < 1.0f); // not loaded on the audio thread
+    proc.dispatchPendingProgramChange();
+    CHECK(pm.current() == nFactory + 1);
+    CHECK(std::abs(getParam(proc, pid::fltCutoff) - 5000.0f) < 1.0f);
+
+    // Direct message-thread path, factory first.
+    proc.handleProgramChange(nFactory);
+    CHECK(pm.current() == nFactory);
+    CHECK(std::abs(getParam(proc, pid::fltCutoff) - 500.0f) < 1.0f);
+    proc.handleProgramChange(0);
+    CHECK(pm.current() == 0);
+
+    // Out of range: ignored.
+    juce::MidiBuffer midi2;
+    midi2.addEvent(juce::MidiMessage::programChange(1, nFactory + 2), 0);
+    render(proc, 256, 256, nullptr, &midi2);
+    proc.dispatchPendingProgramChange();
+    CHECK(pm.current() == 0);
+    proc.handleProgramChange(127);
+    CHECK(pm.current() == 0);
+}
+
+TEST_CASE("patch load during sustained note is click-free", "[patch]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    constexpr double sr = 48000.0;
+    constexpr int block = 64;
+    proc.prepareToPlay(sr, block);
+
+    // A clearly different target patch: other waves, filter, envelopes.
+    Patch other = capturePatch(proc.apvts, proc.waveBank(), proc.chordMemory(), "Other", "Lead");
+    {
+        RacsoProcessor scratch(tmp.dir);
+        setParam(scratch, pid::osc1Wave, 2.0f);
+        setParam(scratch, pid::osc2Wave, 1.0f);
+        setParam(scratch, pid::fltCutoff, 12000.0f);
+        setParam(scratch, pid::fltRes, 0.6f);
+        setParam(scratch, pid::aenvAttack, 0.001f);
+        setParam(scratch, pid::mixRing, 0.7f);
+        other = capturePatch(scratch.apvts, scratch.waveBank(), scratch.chordMemory(), "Other", "Lead");
+    }
+
+    juce::MidiBuffer on;
+    on.addEvent(juce::MidiMessage::noteOn(1, 48, 0.8f), 0);
+    std::vector<float> pre;
+    render(proc, static_cast<int>(sr * 0.5), block, &pre, &on); // sustain phase
+    REQUIRE(proc.engine().voices().activeVoiceCount() > 0);
+
+    float steadyMax = 0.0f;
+    for (size_t i = pre.size() - 4800; i < pre.size(); ++i)
+        steadyMax = std::max(steadyMax, std::abs(pre[i] - pre[i - 1]));
+    INFO("steady-state max delta " << steadyMax);
+
+    proc.applyPatch(other);
+
+    std::vector<float> post;
+    render(proc, static_cast<int>(sr * 0.010), block, &post);
+    float prev = pre.back();
+    float maxDelta = 0.0f;
+    bool finite = true;
+    for (float v : post)
+    {
+        finite = finite && std::isfinite(v);
+        maxDelta = std::max(maxDelta, std::abs(v - prev));
+        prev = v;
+    }
+    INFO("transition max delta " << maxDelta);
+    CHECK(finite);
+    CHECK(maxDelta < 0.1f);
+    // Stricter than the absolute bound: the transition must be no steeper than the held note
+    // itself (an unfaded cut of this note measures ~2.4x the steady-state delta).
+    CHECK(maxDelta <= 1.5f * steadyMax + 0.005f);
+    CHECK(proc.engine().voices().activeVoiceCount() == 0);
+    CHECK(std::abs(getParam(proc, pid::fltCutoff) - 12000.0f) < 2.0f);
+}
+
+TEST_CASE("settings persist typed values", "[patch][settings]")
+{
+    TempDir tmp;
+    const auto f = tmp.dir.getChildFile("sub").getChildFile("settings.xml");
+    CHECK(Settings::file().getFileName() == "settings.xml");
+    CHECK(Settings::file().getParentDirectory().getFileName() == "RACso");
+    {
+        Settings s(f);
+        CHECK(s.get("missing", 7).equals(juce::var(7)));
+        s.set("zoom", 1.25);
+        s.set("count", 3);
+        s.set("dark", true);
+        s.set("lastPreset", "Init & <friends>");
+        s.save();
+    }
+    REQUIRE(f.existsAsFile());
+    {
+        Settings s(f);
+        CHECK(static_cast<double>(s.get("zoom", 0.0)) == 1.25);
+        CHECK(s.get("count", 0).isInt());
+        CHECK(static_cast<int>(s.get("count", 0)) == 3);
+        CHECK(static_cast<bool>(s.get("dark", false)));
+        CHECK(s.get("lastPreset", "").toString() == "Init & <friends>");
+    }
+    REQUIRE(f.replaceWithText("this is <<< not xml"));
+    {
+        Settings s(f);
+        CHECK(static_cast<int>(s.get("count", 11)) == 11);
+    }
+}

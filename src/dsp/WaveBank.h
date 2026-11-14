@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "dsp/WaveTable.h"
@@ -51,14 +52,19 @@ public:
     // Audio thread: acquire-load of the live set; never null (the constructor publishes the defaults).
     const CustomWaveSet* custom() const noexcept { return custom_.load(std::memory_order_acquire); }
 
-    // Message thread only. Swaps in a new set (release). The set that was live stays
-    // allocated until two further publishes have happened and collectGarbage() has run,
-    // so an audio block that grabbed the old pointer just before the swap stays valid.
+    // Any non-audio thread (serialised by a mutex the audio thread never takes; hosts may call
+    // setStateInformation off the message thread). Swaps in a new set (release). The set that was
+    // live stays allocated until two further publishes have happened and collectGarbage() has
+    // run, so an audio block that grabbed the old pointer just before the swap stays valid.
     void publishCustom(std::unique_ptr<CustomWaveSet> set);
 
-    // Message thread only. Frees every retired set except the immediately previous one.
-    // Call periodically (e.g. from a timer); retired sets accumulate until it runs.
+    // Any non-audio thread (same mutex). Frees every retired set except the immediately previous
+    // one. Call periodically (e.g. from a timer or before a publish); retired sets accumulate
+    // until it runs.
     void collectGarbage();
+
+    // Any non-audio thread (same mutex): a copy of the live set's harmonic recipes.
+    CustomWaveSet::Harmonics customHarmonics() const;
 
     // Eight original harmonic recipes (soft saw, hollow, organ, bell, reed, formant, bright
     // pad, tri-comb), each with at least one non-zero harmonic.
@@ -66,7 +72,8 @@ public:
 
 private:
     std::atomic<const CustomWaveSet*> custom_{nullptr};
-    std::vector<std::unique_ptr<CustomWaveSet>> retired_; // oldest first; message thread only
-    std::unique_ptr<CustomWaveSet> current_;              // owns *custom_; message thread only
+    mutable std::mutex mutex_;                            // guards retired_ / current_ (never audio)
+    std::vector<std::unique_ptr<CustomWaveSet>> retired_; // oldest first
+    std::unique_ptr<CustomWaveSet> current_;              // owns *custom_
 };
 } // namespace racso

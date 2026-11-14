@@ -13,8 +13,10 @@ namespace racso
 // played (the notes also sound normally); each call publishes the updated interval set through a
 // double buffer with an atomic index, so expand() on the audio thread never locks or allocates.
 // setIntervals() (patch load, message thread) publishes the same way and is not meant to be called
-// concurrently with learning. intervals() returns the currently published buffer; the message
-// thread should copy it promptly, as a later publish reuses the other buffer.
+// concurrently with learning. intervals() returns a reference to the currently published buffer
+// (audio thread use); a later publish reuses the other buffer, so message-thread readers (patch
+// capture) must use copyIntervals(), which copies under a sequence counter and retries if a publish
+// overlapped the copy.
 class ChordMemory
 {
 public:
@@ -36,6 +38,9 @@ public:
     }
     void setIntervals(std::vector<int> v);
 
+    // Message thread (allocates): a consistent copy of the published intervals.
+    std::vector<int> copyIntervals() const;
+
     // out = { note + interval } for every interval (clamped to 0..127, duplicates removed), or just
     // { note } when there is no chord. `out` is cleared first; reserve >= 8 to stay allocation-free.
     void expand(int note, std::vector<int>& out) const;
@@ -47,6 +52,7 @@ private:
     std::atomic<bool> clearPending_ { false };
     std::vector<int> buf_[2];
     std::atomic<int> active_ { 0 };
+    std::atomic<unsigned> seq_ { 0 }; // odd while publish() is writing a buffer
     int captured_[kMaxIntervals] = {}; // audio thread only
     int nCaptured_ = 0;
 };

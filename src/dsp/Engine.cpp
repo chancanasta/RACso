@@ -63,6 +63,8 @@ void Engine::prepare(double sampleRate, int maxBlock)
     pedalDown_ = false;
     clearKeys();
     globalMod_ = {};
+    patchFadeRequest_.store(false, std::memory_order_relaxed); // no voices yet: nothing to fade
+    patchFadeHold_ = 0;
     firstBlock_ = true;
     prepared_ = true;
 }
@@ -140,6 +142,14 @@ void Engine::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, c
     float* L = buffer.getWritePointer(0);
     float* R = nch > 1 ? buffer.getWritePointer(1) : nullptr;
 
+    if (patchFadeRequest_.exchange(false, std::memory_order_acq_rel))
+    {
+        vm_->allSoundOff();
+        arp_.allNotesOff();
+        clearKeys();
+        patchFadeHold_ = static_cast<int>(std::ceil(kPatchFadeSeconds * sampleRate_));
+    }
+
     // Block-rate state: choice / int / bool parameters apply immediately.
     vm_->configure(s.voice);
     masterOctave_ = s.masterOctave;
@@ -187,6 +197,9 @@ void Engine::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, c
         handleMidi(meta.data, meta.numBytes);
     }
     renderRange(L, R, pos, n, s);
+
+    if (patchFadeHold_ > 0)
+        patchFadeHold_ = std::max(0, patchFadeHold_ - n);
 }
 
 void Engine::renderRange(float* L, float* R, int from, int to, const ParamSnapshot& s) noexcept

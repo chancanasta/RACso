@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -66,7 +67,22 @@ public:
     void process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, const ParamSnapshot& snapshot,
                  const HostTransport& transport);
 
+    // Patch change (any non-audio thread): at the start of the next block the engine steals every
+    // voice with VoiceManager::allSoundOff() (short fade), forgets held keys / chord expansion and
+    // silences the arpeggiator, so no note of the old patch survives and none gets stuck.
+    // For kPatchFadeSeconds after that the caller should keep handing process() the snapshot it
+    // had before the patch (see patchFadeBusy()), so the fading voices are not hit by the new
+    // patch's un-smoothed choice parameters mid-fade.
+    static constexpr double kPatchFadeSeconds = 0.005;
+    void requestPatchFade() noexcept { patchFadeRequest_.store(true, std::memory_order_release); }
+    // Audio thread: true while a requested fade is pending or still running.
+    bool patchFadeBusy() const noexcept
+    {
+        return patchFadeHold_ > 0 || patchFadeRequest_.load(std::memory_order_acquire);
+    }
+
     WaveBank& waveBank() noexcept { return *bank_; }
+    const WaveBank& waveBank() const noexcept { return *bank_; }
     const VoiceManager& voices() const noexcept { return *vm_; }
     const GlobalModOffsets& globalMod() const noexcept { return globalMod_; }
     ChordMemory& chordMemory() noexcept { return chord_; }
@@ -150,6 +166,9 @@ private:
     HostTransport arpHost_;
     int64_t arpClock_ = 0;      // running sample clock handed to the arp
     int64_t arpBlockClock_ = 0; // arpClock_ at the start of the current block
+
+    std::atomic<bool> patchFadeRequest_ { false };
+    int patchFadeHold_ = 0; // samples left in the current patch fade (audio thread)
 
     double sampleRate_ = 48000.0;
     bool prepared_ = false;
