@@ -120,10 +120,10 @@ void StereoDelay::process(float* L, float* R, int n, const DelayParams& p, float
         line_[1].write(fx::flushTiny(wR));
 
         const float wetL = tapL * duck, wetR = tapR * duck;
-        const float procL = inL + mix * (wetL - inL);
-        const float procR = inR + mix * (wetR - inR);
-        L[i] = inL + g * (procL - inL);
-        R[i] = inR + g * (procR - inR);
+        // Send-style mix: dry stays at unity, the wet signal is added (and faded by the bypass).
+        const float send = g * mix;
+        L[i] = inL + send * wetL;
+        R[i] = inR + send * wetR;
     }
 }
 } // namespace racso

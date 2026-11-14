@@ -25,8 +25,8 @@ namespace racso
 //  - Modulation: two lines (1 and 4) are read at a sine-modulated position, +-8 samples * mod at
 //    ~0.27 / 0.41 Hz.
 //
-// Output = dry * (1 - mix) + wet * mix (mix + mixOffset clamped to 0..1). Toggling .on crossfades
-// over 10 ms; fully off the effect is skipped and cleared. Denormals: the damping states and the
+// Output = dry + wet * mix (mix + mixOffset clamped to 0..1; dry stays at unity). Toggling .on
+// fades the wet send over 10 ms; fully off the effect is skipped and cleared. Denormals: the damping states and the
 // line writes are flushed when tiny.
 class FdnReverb
 {

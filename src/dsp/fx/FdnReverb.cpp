@@ -123,7 +123,7 @@ void FdnReverb::process(float* L, float* R, int n, const ReverbParams& p, float 
 
         // Per-chunk control update: the scale ramps linearly across the chunk (per-sample
         // interpolation, so read positions never jump); decay / damping change per chunk.
-        const float scaleStart = scale_.cur;
+        const float scaleStart = static_cast<float>(scale_.cur);
         const float scaleEnd = scale_.next(scaleTarget, chunkCoef_);
         const float scaleStep = (scaleEnd - scaleStart) / static_cast<float>(m);
         const float decay = decay_.next(decayTarget, chunkCoef_);
@@ -175,10 +175,10 @@ void FdnReverb::process(float* L, float* R, int n, const ReverbParams& p, float 
 
             wetL *= kOutGain;
             wetR *= kOutGain;
-            const float procL = inL + mix * (wetL - inL);
-            const float procR = inR + mix * (wetR - inR);
-            L[idx] = inL + g * (procL - inL);
-            R[idx] = inR + g * (procR - inR);
+            // Send-style mix: dry stays at unity, the wet signal is added (and faded by the bypass).
+            const float send = g * mix;
+            L[idx] = inL + send * wetL;
+            R[idx] = inR + send * wetR;
         }
     }
 }

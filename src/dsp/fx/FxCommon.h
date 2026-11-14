@@ -35,18 +35,23 @@ inline float hermite(float y0, float y1, float y2, float y3, float t) noexcept
 }
 
 // One-pole smoothed parameter that can be snapped to its target (first block / after reset).
+// The state is a double: in float32 the update stalls once coef * diff < ulp(cur) / 2 (a delay
+// time of 12000 samples would stop 1-2 samples short, 210 samples at 192 kHz / 2 s), so the
+// state must have headroom. It lands exactly on the target when within 1e-6 (mix 0 stays
+// bit-transparent, no denormal tail).
 struct Smoothed
 {
-    float cur = 0.0f;
+    double cur = 0.0;
 
-    void snap(float v) noexcept { cur = v; }
+    void snap(float v) noexcept { cur = static_cast<double>(v); }
 
     float next(float target, float coef) noexcept
     {
-        cur += coef * (target - cur);
-        if (std::abs(target - cur) < 1.0e-7f)
-            cur = target; // lands exactly: mix 0 stays bit-transparent, no denormal tail
-        return cur;
+        const double t = static_cast<double>(target);
+        cur += static_cast<double>(coef) * (t - cur);
+        if (std::abs(t - cur) < 1.0e-6)
+            cur = t;
+        return static_cast<float>(cur);
     }
 };
 

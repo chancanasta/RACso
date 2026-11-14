@@ -46,7 +46,7 @@ class WaveBank;
 // and the safety limiter. The globally computed FX mix offsets (mod matrix + macros) are passed to
 // the effects as `mixOffset`. Synced delay times resolve with the host BPM while the host plays,
 // else tempo.internal (same rule as the LFOs). The delay's ducking envelope follows the dry voice
-// sum (10 ms / 250 ms). Each effect crossfades over 10 ms when toggled and is cleared once fully
+// sum (10 ms / 250 ms). Each effect fades over 10 ms when toggled and is cleared once fully
 // off. The globally computed FX mod offsets are also available through globalMod().
 //
 // Threading: the constructor allocates (wave bank, 64-voice manager on the heap); prepare() may

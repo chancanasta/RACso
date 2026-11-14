@@ -119,6 +119,14 @@ std::vector<float> noise(int n, float amp, unsigned seed = 1234)
     return x;
 }
 
+float maxAbs(const std::vector<float>& x)
+{
+    float m = 0.0f;
+    for (float v : x)
+        m = std::max(m, std::abs(v));
+    return m;
+}
+
 float maxDelta(const std::vector<float>& x, size_t from, size_t to)
 {
     float m = 0.0f;
@@ -154,12 +162,22 @@ TEST_CASE("mix offset is added and clamped", "[fx]")
     f.p.delay.timeL = f.p.delay.timeR = 0.05f;
     f.p.delay.feedback = 0.0f;
     f.setMix(0.0f);
-    f.mixOffset = 2.0f; // clamps to 1: fully wet
+    f.mixOffset = 2.0f; // clamps to 1: full send
     std::vector<float> L(4800, 0.0f), R(4800, 0.0f);
     L[0] = R[0] = 1.0f;
     f.process(L, R);
-    REQUIRE(std::abs(L[0]) < 1.0e-3f); // dry is gone
-    REQUIRE(L[2400] > 0.9f);           // 50 ms echo present
+    REQUIRE(std::abs(L[0] - 1.0f) < 1.0e-3f); // dry stays at unity
+    REQUIRE(std::abs(L[2400] - 1.0f) < 1.0e-3f); // 50 ms echo at full level (offset 2 clamped to mix 1)
+
+    Fx g(Kind::Delay, sr, 256);
+    g.p.delay.timeL = g.p.delay.timeR = 0.05f;
+    g.p.delay.feedback = 0.0f;
+    g.setMix(0.4f);
+    g.mixOffset = -0.1f; // 0.3
+    std::vector<float> L2(4800, 0.0f), R2(4800, 0.0f);
+    L2[0] = R2[0] = 1.0f;
+    g.process(L2, R2);
+    REQUIRE(std::abs(L2[2400] - 0.3f) < 1.0e-3f);
 }
 
 TEST_CASE("bypass crossfade has no step", "[fx]")
@@ -184,11 +202,21 @@ TEST_CASE("bypass crossfade has no step", "[fx]")
             auto bR = b;
             f.process(b, bR);
 
+            // Steady-state references: the same effect fully on, and the dry sine.
+            Fx on(k, sr, 256);
+            on.setMix(1.0f);
+            on.p.delay.timeL = on.p.delay.timeR = 0.0123f;
+            on.p.delay.feedback = 0.3f;
+            auto r = sine(settle, 100.0, sr);
+            auto rR = r;
+            on.process(r, rR);
+            const auto dry = sine(settle, 100.0, sr);
+            const float ref = std::max(maxDelta(r, settle - 4800, settle), maxDelta(dry, 0, settle));
+
             std::vector<float> all(a.end() - 4800, a.end());
             all.insert(all.end(), b.begin(), b.end());
-            const float ref = 0.5f * 2.0f * static_cast<float>(std::numbers::pi) * 100.0f / static_cast<float>(sr);
             const float worst = maxDelta(all, 0, all.size());
-            INFO("kind " << static_cast<int>(k) << " turnOn " << turnOn << " worst " << worst << " ref " << ref);
+            INFO("kind " << static_cast<int>(k) << " turnOn " << turnOn << " worst " << worst << " steady " << ref);
             REQUIRE(worst < 2.0f * ref);
         }
     }
@@ -232,8 +260,8 @@ TEST_CASE("delay time accurate", "[fx]")
         std::vector<float> L(static_cast<size_t>(n), 0.0f), R(static_cast<size_t>(n), 0.0f);
         L[0] = R[0] = 1.0f;
         f.process(L, R, 37);
-        size_t peak = 0;
-        for (size_t i = 0; i < L.size(); ++i)
+        size_t peak = 100; // skip the dry impulse at 0
+        for (size_t i = 100; i < L.size(); ++i)
             if (std::abs(L[i]) > std::abs(L[peak]))
                 peak = i;
         const double expect = 0.25 * sr;
@@ -241,6 +269,59 @@ TEST_CASE("delay time accurate", "[fx]")
         REQUIRE(std::abs(static_cast<double>(peak) - expect) <= 1.0);
         REQUIRE(std::abs(L[peak]) > 0.9f);
         REQUIRE(std::abs(R[peak]) > 0.9f);
+    }
+}
+
+TEST_CASE("smoothed values converge exactly at large magnitudes", "[fx]")
+{
+    // float32 one-pole updates stall short of large targets; the state must reach them exactly.
+    fx::Smoothed s;
+    s.snap(100.0f);
+    const float coef = fx::onePoleCoef(192000.0, 0.07);
+    float v = 0.0f;
+    for (int i = 0; i < 192000 * 10; ++i)
+        v = s.next(384000.0f, coef);
+    REQUIRE(v == 384000.0f);
+    for (int i = 0; i < 192000 * 10; ++i)
+        v = s.next(12000.0f, coef);
+    REQUIRE(v == 12000.0f);
+}
+
+TEST_CASE("delay time converges to the exact target after a change", "[fx]")
+{
+    struct Case { double sr; float from, to; };
+    for (const Case c : { Case { 48000.0, 0.1f, 0.25f }, Case { 48000.0, 0.01f, 1.9f }, Case { 96000.0, 0.3f, 1.7f },
+                          Case { 192000.0, 0.5f, 2.0f }, Case { 192000.0, 1.9f, 0.0011f } })
+    {
+        Fx f(Kind::Delay, c.sr, 256);
+        f.p.delay.timeL = f.p.delay.timeR = c.from;
+        f.p.delay.feedback = 0.0f;
+        f.setMix(1.0f);
+        std::vector<float> warm(static_cast<size_t>(c.sr * 0.5), 0.0f), warmR = warm;
+        f.process(warm, warmR);
+        f.p.delay.timeL = c.to;        // L and R converge to different times
+        f.p.delay.timeR = c.to * 0.5f;
+        std::vector<float> settle(static_cast<size_t>(c.sr * 8.0), 0.0f), settleR = settle;
+        f.process(settle, settleR);
+
+        const size_t n = static_cast<size_t>(c.sr * 2.2);
+        std::vector<float> L(n, 0.0f), R(n, 0.0f);
+        L[0] = R[0] = 1.0f;
+        f.process(L, R);
+        auto peak = [](const std::vector<float>& x)
+        {
+            size_t pk = 100;
+            for (size_t i = 100; i < x.size(); ++i)
+                if (std::abs(x[i]) > std::abs(x[pk]))
+                    pk = i;
+            return pk;
+        };
+        const double expectL = std::max(static_cast<double>(c.to) * c.sr, 4.0);
+        const double expectR = std::max(static_cast<double>(c.to * 0.5f) * c.sr, 4.0);
+        INFO("sr " << c.sr << " to " << c.to << ": L peak " << peak(L) << " expected " << expectL << ", R peak "
+                   << peak(R) << " expected " << expectR);
+        REQUIRE(std::abs(static_cast<double>(peak(L)) - expectL) <= 1.0);
+        REQUIRE(std::abs(static_cast<double>(peak(R)) - expectR) <= 1.0);
     }
 }
 
@@ -255,9 +336,12 @@ TEST_CASE("delay time change glides without a click", "[fx]")
     auto aR = a;
     f.process(a, aR);
     f.p.delay.timeL = f.p.delay.timeR = 0.21f;
-    auto b = sine(24000, 220.0, sr, 0.5f, 48000);
+    const auto dryB = sine(24000, 220.0, sr, 0.5f, 48000);
+    auto b = dryB;
     auto bR = b;
     f.process(b, bR);
+    for (size_t i = 0; i < b.size(); ++i)
+        b[i] -= dryB[i]; // wet part only
     const float ref = 0.5f * 2.0f * static_cast<float>(std::numbers::pi) * 220.0f / static_cast<float>(sr);
     // A 10 ms jump in delay time would produce a step of order the amplitude; a glide stays small.
     REQUIRE(maxDelta(b, 0, b.size()) < 2.0f * ref);
@@ -322,6 +406,8 @@ TEST_CASE("ducking lowers wet while playing", "[fx]")
         f.setMix(1.0f);
         std::vector<float> L(48000, 0.5f), R(48000, 0.5f);
         f.process(L, R);
+        for (auto& v : L)
+            v -= 0.5f; // wet part only (dry is the constant input)
         return rms(L, 24000, 48000);
     };
     const double r0 = wetRms(0.0f), r1 = wetRms(1.0f);
@@ -329,6 +415,14 @@ TEST_CASE("ducking lowers wet while playing", "[fx]")
     INFO("duck 0 rms " << r0 << ", duck 1 rms " << r1 << ", " << db << " dB");
     REQUIRE(r0 > 0.4);
     REQUIRE(db < -12.0);
+
+    // The played (dry) signal is never ducked: full duck at mix 1 still passes it at unity.
+    Fx f(Kind::Delay, sr, 256);
+    f.p.delay.duck = 1.0f;
+    f.setMix(1.0f);
+    std::vector<float> L(48000, 0.5f), R(48000, 0.5f);
+    f.process(L, R);
+    REQUIRE(std::abs(L.back() - 0.5f) < 1.0e-3f);
 }
 
 TEST_CASE("chorus is a modulated delay of 7 to 15 ms with opposite channel phases", "[fx]")
@@ -413,6 +507,8 @@ TEST_CASE("reverb rt60 tracks decay", "[fx]")
         L[0] = R[0] = 1.0f;
         f.process(L, R);
         REQUIRE(allFinite(L));
+        L[0] -= 1.0f; // remove the dry impulse: wet only
+        R[0] -= 1.0f;
 
         // Schroeder backward integration of the energy.
         std::vector<double> edc(L.size());
@@ -626,14 +722,18 @@ TEST_CASE("engine delay produces a delayed copy of the note", "[fx][engine]")
     r.set(pid::delayFeedback, 0.0f);
     r.set(pid::delayDuck, 0.0f);
     r.set(pid::delayMix, 1.0f);
-    const auto wet = r.render(24000, true);
+    const auto out = r.render(24000, true);
 
     REQUIRE(rms(dry, 0, 24000) > 0.01);
-    REQUIRE(rms(wet, 0, 4700) < 1.0e-4); // nothing before the first echo
+    REQUIRE(maxAbs(dry) < 0.4f); // dry + echo stays below the limiter threshold
+    // out = dry + delayed dry: nothing extra before the first echo, then an exact copy.
     float err = 0.0f;
-    for (size_t i = 0; i + 4800 < wet.size(); ++i)
-        err = std::max(err, std::abs(wet[i + 4800] - dry[i]));
-    INFO("max error between delayed dry and wet " << err);
+    for (size_t i = 0; i < out.size(); ++i)
+    {
+        const float echo = i >= 4800 ? dry[i - 4800] : 0.0f;
+        err = std::max(err, std::abs((out[i] - dry[i]) - echo));
+    }
+    INFO("max error between wet part and delayed dry " << err);
     REQUIRE(err < 1.0e-4f);
 }
 
@@ -656,10 +756,13 @@ TEST_CASE("engine delay sync follows internal tempo then host tempo", "[fx][engi
         r.set(pid::delayDivR, static_cast<float>(Division::Div1_8));
         r.set(pid::delayFeedback, 0.0f);
         r.set(pid::delayMix, 1.0f);
-        const auto wet = r.render(30000, true);
+        const auto out = r.render(30000, true);
         float err = 0.0f;
-        for (size_t i = 0; i + lag < wet.size(); ++i)
-            err = std::max(err, std::abs(wet[i + lag] - dry[i]));
+        for (size_t i = 0; i < out.size(); ++i)
+        {
+            const float echo = i >= lag ? dry[i - lag] : 0.0f;
+            err = std::max(err, std::abs((out[i] - dry[i]) - echo));
+        }
         INFO("host " << hostPlaying << " bpm " << bpm << " lag " << lag << " err " << err);
         REQUIRE(err < 1.0e-4f);
     };

@@ -21,9 +21,10 @@ namespace racso
 // duck gain are smoothed too. Ducking: wet gain = 1 - duck * min(1, env * 4), where `env` is the
 // envelope (10 ms / 250 ms) of the dry synth signal supplied by the caller once per sub-block.
 //
-// Output = dry * (1 - mix) + wet * mix (mix + mixOffset clamped to 0..1), so mix 0 is bit-exact
-// dry. Toggling .on crossfades over 10 ms; once fully off the effect is skipped and its buffers
-// are cleared (no stale tail on re-enable).
+// Output = dry + wet * mix (mix + mixOffset clamped to 0..1): the dry signal always stays at unity
+// (so ducking never mutes the played note) and mix 0 is bit-exact dry. Toggling .on fades the wet
+// send over 10 ms; once fully off the effect is skipped and its buffers are cleared (no stale tail
+// on re-enable).
 class StereoDelay
 {
 public:
