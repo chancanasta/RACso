@@ -5,7 +5,8 @@ namespace racso
 {
 
 RacsoProcessor::RacsoProcessor()
-    : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true))
+    : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts(*this, nullptr, "RACso", createLayout())
 {
 }
 

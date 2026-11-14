@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "dsp/Engine.h"
+#include "dsp/Params.h"
 
 namespace racso
 {
@@ -35,6 +36,8 @@ public:
 
     void getStateInformation(juce::MemoryBlock&) override {}
     void setStateInformation(const void*, int) override {}
+
+    juce::AudioProcessorValueTreeState apvts;
 
 private:
     Engine engine_;
