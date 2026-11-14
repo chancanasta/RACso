@@ -7,14 +7,15 @@
 namespace racso
 {
 
-// Soft limiter that is exactly linear for |x| <= 1 and approaches +-(1 + range) asymptotically
-// (C1-continuous at the knee). Used to keep resonant state and outputs bounded by construction.
-inline float softLimit(float x, float range) noexcept
+// Soft limiter that is exactly linear for |x| <= knee and approaches +-(knee + range)
+// asymptotically (C1-continuous at the knee). Used to keep resonant state and outputs bounded
+// by construction.
+inline float softLimit(float x, float knee, float range) noexcept
 {
     const float a = std::abs(x);
-    if (a <= 1.0f)
+    if (a <= knee)
         return x;
-    return std::copysign(1.0f + range * std::tanh((a - 1.0f) / range), x);
+    return std::copysign(knee + range * std::tanh((a - knee) / range), x);
 }
 
 // Zavalishin topology-preserving-transform state variable filter (trapezoidal integrators).
@@ -24,9 +25,14 @@ inline float softLimit(float x, float range) noexcept
 //   res ~.98 -> k = 0        (undamped)
 //   res 1    -> k = -0.028   (slightly negative damping: self-oscillation)
 // Negative damping alone would be unstable, so both integrator states pass through softLimit()
-// (linear below |1|, asymptote 2.0). The filter is therefore bounded by construction and a
-// self-oscillating filter settles into a sustained, softly clipped limit cycle. For normal
-// (damped) operation at moderate levels the limiter is inactive and the filter is linear.
+// (linear below |kStateKnee| = 4, asymptote kStateKnee + kStateRange = 6). The filter is
+// therefore bounded by construction and a self-oscillating filter settles into a sustained,
+// softly clipped limit cycle. The limiter is transparent (state-limiter error below -40 dB) for
+// a full-scale (0 dBFS) sine through LP24 at res <= 0.5; it starts to engage on full-scale
+// signals at higher resonance, where the resonant peak (gain ~ Q per stage) pushes the integrator
+// states past the knee: it then compresses the resonant peak (a soft-saturating resonance), e.g.
+// res 0.9 / 0 dBFS at the cutoff is compressed by several dB. Lower-level input stays linear
+// further up (the states scale with the input amplitude).
 //
 // Stability: cutoff is clamped to [10 Hz, 0.49 * sr]; res is clamped to [0, 1].
 // set() costs one tan() and is safe to call every sample (unchanged arguments return early).
@@ -72,10 +78,13 @@ public:
         const float v3 = x - ic2eq;
         const float v1 = a1 * ic1eq + a2 * v3;
         const float v2 = ic2eq + a2 * ic1eq + a3 * v3;
-        ic1eq = softLimit(2.0f * v1 - ic1eq, 1.0f);
-        ic2eq = softLimit(2.0f * v2 - ic2eq, 1.0f);
+        ic1eq = softLimit(2.0f * v1 - ic1eq, kStateKnee, kStateRange);
+        ic2eq = softLimit(2.0f * v2 - ic2eq, kStateKnee, kStateRange);
         return { v2, v1, x - k * v1 - v2 };
     }
+
+    static constexpr float kStateKnee = 4.0f;
+    static constexpr float kStateRange = 2.0f;
 
 private:
     float ic1eq = 0.0f, ic2eq = 0.0f;

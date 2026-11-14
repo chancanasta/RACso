@@ -31,6 +31,10 @@ public:
     float process(float x);
 
 private:
+    friend struct DualFilterTestAccess; // tests inspect the pre-output-limiter signal
+
+    float processRaw(float x); // everything except the final output limiter
+
     Svf s1, s2;
     FilterMode mode = FilterMode::LP24;
     double sr = 48000.0;

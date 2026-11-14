@@ -8,6 +8,7 @@ namespace racso
 
 namespace
 {
+constexpr float kOutputKnee = 1.0f;
 constexpr float kOutputRange = 2.0f; // softLimit asymptote = 1 + 2 = 3
 constexpr float kMaxDriveDb = 24.0f;
 } // namespace
@@ -63,6 +64,11 @@ void DualFilter::set(FilterMode m, float cutoffHz, float res01, float sepOct, fl
 
 float DualFilter::process(float x)
 {
+    return softLimit(processRaw(x), kOutputKnee, kOutputRange);
+}
+
+float DualFilter::processRaw(float x)
+{
     const float in = std::tanh(driveGain * x) * driveNorm;
     float y = 0.0f;
     switch (mode)
@@ -84,7 +90,7 @@ float DualFilter::process(float x)
             y = s1.process(in).lp;
             break;
     }
-    return softLimit(y, kOutputRange);
+    return y;
 }
 
 } // namespace racso

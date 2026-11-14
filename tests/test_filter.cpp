@@ -16,6 +16,16 @@
 
 using namespace racso;
 
+namespace racso
+{
+// Befriended by DualFilter: exposes the signal before the final output limiter so that
+// boundedness tests are not trivially satisfied by that limiter.
+struct DualFilterTestAccess
+{
+    static float processRaw(DualFilter& f, float x) { return f.processRaw(x); }
+};
+} // namespace racso
+
 namespace
 {
 constexpr double kPi = std::numbers::pi;
@@ -228,4 +238,150 @@ TEST_CASE("filter set() per sample with sweeping parameters stays stable", "[fil
     INFO("max |y| " << maxAbs);
     REQUIRE(finite);
     REQUIRE(maxAbs < 4.0f);
+}
+
+namespace
+{
+// Plain double-precision TPT SVF with NO limiter and the same damping law as racso::Svf.
+struct LinearSvf
+{
+    double ic1 = 0.0, ic2 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+    void set(double fc, double res, double sr)
+    {
+        const double g = std::tan(kPi * fc / sr);
+        const double k = std::numbers::sqrt2 * (1.0 - 1.02 * res);
+        a1 = 1.0 / (1.0 + g * (g + k));
+        a2 = g * a1;
+        a3 = g * a2;
+    }
+    double lp(double x)
+    {
+        const double v3 = x - ic2;
+        const double v1 = a1 * ic1 + a2 * v3;
+        const double v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0 * v1 - ic1;
+        ic2 = 2.0 * v2 - ic2;
+        return v2;
+    }
+};
+
+// Same two-stage resonance mapping as DualFilter (kept in sync by the tests below).
+double stageResOf(double res)
+{
+    return 0.85 * res + 0.15 * std::pow(res, 6.0);
+}
+
+// Error (dB, relative to the linear reference RMS) of DualFilter's pre-output-limiter LP24
+// against an unlimited linear cascade, for a sine of the given amplitude/frequency.
+double lp24LimiterErrorDb(double res, double freq, double amp, double sr)
+{
+    constexpr double cutoff = 1000.0;
+    DualFilter f;
+    f.prepare(sr);
+    f.set(FilterMode::LP24, static_cast<float>(cutoff), static_cast<float>(res), 0.0f, 0.0f);
+    LinearSvf r1, r2;
+    r1.set(cutoff, stageResOf(res), sr);
+    r2.set(cutoff, stageResOf(res), sr);
+    const double norm = 1.0 / std::tanh(1.0); // drive 0 dB: g = 1
+    const int n = static_cast<int>(sr * 0.5);
+    double errSq = 0.0, refSq = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const float x = static_cast<float>(amp * std::sin(2.0 * kPi * freq * i / sr));
+        const double ref = r2.lp(r1.lp(std::tanh(static_cast<double>(x)) * norm));
+        const double y = DualFilterTestAccess::processRaw(f, x);
+        errSq += (y - ref) * (y - ref);
+        refSq += ref * ref;
+    }
+    return 10.0 * std::log10(errSq / refSq + 1.0e-30);
+}
+} // namespace
+
+TEST_CASE("svf integrator limiter keeps the bare svf bounded at extremes", "[filter]")
+{
+    juce::ScopedNoDenormals noDenormals;
+    // Rigorous bound from |state| <= knee + range = 6 and a1,a2,a3 <= 1: |lp|<=16.1, |bp|<=9.6,
+    // |hp|<=17.4. Without the state limiter, res 1 (negative damping) diverges exponentially.
+    constexpr float bound = 18.0f;
+    struct Case { double sr; float cutoff; float res; };
+    const Case cases[] = { { 192000.0, 20000.0f, 1.0f }, { 44100.0, 20000.0f, 1.0f },
+                           { 192000.0, 1000.0f, 1.0f },  { 44100.0, 10.0f, 1.0f },
+                           { 192000.0, 20000.0f, 0.99f }, { 44100.0, 1000.0f, 0.98f } };
+    for (const auto& c : cases)
+    {
+        Svf f;
+        f.reset();
+        f.set(c.cutoff, c.res, c.sr);
+        std::mt19937 rng(4321);
+        std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+        const int n = static_cast<int>(c.sr * 2.0);
+        float maxAbs = 0.0f;
+        bool finite = true;
+        for (int i = 0; i < n; ++i)
+        {
+            const auto o = f.process(dist(rng));
+            finite = finite && isFiniteBits(o.lp) && isFiniteBits(o.bp) && isFiniteBits(o.hp);
+            maxAbs = std::max({ maxAbs, std::abs(o.lp), std::abs(o.bp), std::abs(o.hp) });
+        }
+        INFO("sr " << c.sr << " cutoff " << c.cutoff << " res " << c.res << " max |out| " << maxAbs);
+        REQUIRE(finite);
+        REQUIRE(maxAbs < bound);
+    }
+}
+
+TEST_CASE("dual filter is bounded before the output limiter", "[filter]")
+{
+    juce::ScopedNoDenormals noDenormals;
+    // Two cascaded stages, each |out| <= ~16-17.4, so stage 2 stays below ~36 (notch: sum of two
+    // single stages below ~34). An unlimited filter at res 1 would overflow float.
+    constexpr float bound = 36.0f;
+    const FilterMode modes[] = { FilterMode::LP24, FilterMode::HP24, FilterMode::BP, FilterMode::Notch, FilterMode::LP12 };
+    for (const double sr : { 192000.0, 44100.0 })
+        for (const FilterMode mode : modes)
+            for (const float sep : { -3.0f, 0.0f, 3.0f })
+            {
+                DualFilter f;
+                f.prepare(sr);
+                f.set(mode, 20000.0f, 1.0f, sep, 24.0f);
+                std::mt19937 rng(777);
+                std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+                const int n = static_cast<int>(sr * 2.0);
+                float maxAbs = 0.0f;
+                bool finite = true;
+                for (int i = 0; i < n; ++i)
+                {
+                    const float y = DualFilterTestAccess::processRaw(f, dist(rng));
+                    finite = finite && isFiniteBits(y);
+                    maxAbs = std::max(maxAbs, std::abs(y));
+                }
+                INFO("sr " << sr << " mode " << static_cast<int>(mode) << " sep " << sep << " raw max |y| " << maxAbs);
+                REQUIRE(finite);
+                REQUIRE(maxAbs < bound);
+            }
+}
+
+TEST_CASE("state limiter is transparent for full-scale sines up to res 0.5", "[filter]")
+{
+    juce::ScopedNoDenormals noDenormals;
+    constexpr double sr = 96000.0;
+    for (const double res : { 0.0, 0.3, 0.5 })
+        for (const double freq : { 500.0, 1000.0 })
+        {
+            const double err = lp24LimiterErrorDb(res, freq, 1.0, sr);
+            INFO("res " << res << " freq " << freq << ": deviation from linear " << err << " dB");
+            REQUIRE(err < -40.0);
+        }
+}
+
+TEST_CASE("state limiter engages at high resonance on full-scale input", "[filter]")
+{
+    juce::ScopedNoDenormals noDenormals;
+    constexpr double sr = 96000.0;
+    // Pins documented behaviour: at res 0.9 a 0 dBFS sine at the cutoff pushes the integrator
+    // states past the knee and the resonant peak is compressed. A quieter sine stays linear.
+    const double loud = lp24LimiterErrorDb(0.9, 1000.0, 1.0, sr);
+    const double quiet = lp24LimiterErrorDb(0.9, 1000.0, 0.05, sr);
+    INFO("res 0.9 @1 kHz: 0 dBFS deviation " << loud << " dB, -26 dBFS deviation " << quiet << " dB");
+    REQUIRE(loud > -30.0);
+    REQUIRE(quiet < -40.0);
 }
