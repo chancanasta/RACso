@@ -40,8 +40,8 @@ struct ArpEvent
 // grid index k starts at ppq = k * divisionBeats). Otherwise the arpeggiator free-runs from the
 // first key press: at HostTransport::bpm when synced (the engine passes tempo.internal while the
 // host is stopped), at rateHz when not. Every second step is delayed by swing * stepLength / 2. A
-// note lasts gate * stepLength (never past the next grid step, so a note never overlaps the next
-// note-on of the same pitch).
+// note lasts gate * stepLength, but ends at least one sample before the next grid step, so a
+// note-off is always emitted before the next note-on (even of the same pitch) and never cuts it.
 //
 // Held notes. Latch (or the sustain pedal, see setSustain) keeps released notes in the pattern;
 // the next key press after all keys were up starts a new pattern. Without latch, releasing every

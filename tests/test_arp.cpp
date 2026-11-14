@@ -282,6 +282,46 @@ TEST_CASE("arp gate length", "[arp]")
     CHECK(checked >= 4);
 }
 
+TEST_CASE("arp note-off always precedes the next same-pitch note-on", "[arp]")
+{
+    const int block = GENERATE(1, 32, 77, 480, 1000);
+    const float swing = GENERATE(0.0f, 0.5f, 0.75f);
+    const bool hostSync = GENERATE(true, false);
+    ArpRun r;
+    r.p.gate = 1.0f; // maximum: the off lands right at the next step
+    r.p.swing = swing;
+    if (hostSync)
+        r.host = { true, 120.0, 0.0 };
+    else
+        r.p.sync = false, r.p.rateHz = 8.0f;
+    r.arp.noteOn(60, 1.0f); // single note: every step reuses the same pitch
+    r.run(6000 * 60, block);
+
+    int sounding = 0, ons = 0;
+    double lastOff = -1e9;
+    for (const auto& e : r.events)
+    {
+        if (e.on)
+        {
+            CHECK(sounding == 0); // the previous note was released before this one starts
+            if (ons > 0)
+            {
+                CHECK(e.t > lastOff);
+                CHECK(e.t - lastOff <= 2.0 + swing * 3000.0); // only a sample of gap (plus the swing delay)
+            }
+            ++sounding;
+            ++ons;
+        }
+        else
+        {
+            CHECK(sounding == 1);
+            --sounding;
+            lastOff = e.t;
+        }
+    }
+    CHECK(ons >= 55);
+}
+
 TEST_CASE("arp swing delays every second step", "[arp]")
 {
     ArpRun r;

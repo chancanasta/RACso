@@ -235,7 +235,10 @@ void Arpeggiator::triggerStep(double tGrid, double stepLen, int parity, const Ar
     const double swing = std::clamp(static_cast<double>(p.swing), 0.0, 0.75);
     const double gate = std::clamp(static_cast<double>(p.gate), 0.05, 1.0);
     const double tOn = tGrid + (parity != 0 ? swing * stepLen * 0.5 : 0.0);
-    const double tOff = std::min(tOn + gate * stepLen, tGrid + stepLen);
+    // The off ends one full sample before the next grid step. The next on is computed from a
+    // different expression (host ppq or freeNext_), so the two times can differ by rounding noise;
+    // a whole sample of margin guarantees this off is emitted before the next same-pitch on.
+    const double tOff = std::max(tOn, std::min(tOn + gate * stepLen, tGrid + stepLen - 1.0));
     const int note = pattern_[static_cast<size_t>(idx)];
     const float vel = currentVelocity();
     push(tOn, note, vel, true);
