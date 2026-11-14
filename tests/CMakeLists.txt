@@ -7,7 +7,9 @@ add_executable(racso_tests
     test_envelope.cpp
     test_lfo.cpp
     test_voice.cpp
-    test_voicemanager.cpp)
+    test_voicemanager.cpp
+    test_modmatrix.cpp
+    test_engine.cpp)
 
 target_link_libraries(racso_tests PRIVATE racso_dsp Catch2::Catch2WithMain)
 racso_apply_flags(racso_tests)

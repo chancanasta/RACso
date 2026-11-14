@@ -1,5 +1,7 @@
 #include "dsp/Voice.h"
 
+#include "dsp/ModMatrix.h"
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -29,11 +31,6 @@ float toBipolar(uint32_t h) noexcept
 float octMul(float oct) noexcept
 {
     return oct == 0.0f ? 1.0f : std::exp2(oct);
-}
-
-float mod(const VoiceParams& p, ModDst d) noexcept
-{
-    return p.mod.v[static_cast<int>(d)];
 }
 
 float clamp01(float x) noexcept
@@ -101,7 +98,8 @@ void Voice::start(int note, float velocity, float pitchSemis, uint32_t seed)
         noise_.seed(h3);
         fenv_.prepare(ctrlRate_);
         menv_.prepare(ctrlRate_);
-        ctrlCountdown_ = 0; // control tick on the very first sample
+        fenvVal_ = menvVal_ = 0.0f; // mod sources must not carry over from the previous note
+        ctrlCountdown_ = 0;          // control tick on the very first sample
     }
     // Table pointers of an idle voice may be stale (custom set republished meanwhile).
     osc_[0].refreshTables();
@@ -177,8 +175,42 @@ void Voice::steal()
     aenv_.fastRelease(kStealSeconds);
 }
 
+void Voice::computeModOffsets(const VoiceParams& p) noexcept
+{
+    constexpr int kSrc = static_cast<int>(ModSrc::Count);
+    constexpr int kDst = static_cast<int>(ModDst::Count);
+    if (p.matrix == nullptr)
+    {
+        modOff_ = p.mod;
+        return;
+    }
+
+    // Per-voice sources come from the previous control tick (the amp envelope from the latest
+    // sample): one tick (~83 us) of latency, no ordering dependency inside the tick.
+    float src[kSrc];
+    std::copy(p.globalSrc, p.globalSrc + kSrc, src);
+    src[static_cast<int>(ModSrc::FiltEnv)] = fenvVal_;
+    src[static_cast<int>(ModSrc::AmpEnv)] = aenv_.level();
+    src[static_cast<int>(ModSrc::ModEnv)] = menvVal_;
+    src[static_cast<int>(ModSrc::Velocity)] = velocity_;
+    src[static_cast<int>(ModSrc::KeyPitch)] = std::clamp(static_cast<float>(pitch_ - 60.0) / 60.0f, -1.0f, 1.0f);
+    src[static_cast<int>(ModSrc::RandomPerNote)] = random_;
+    if (p.lfo[0].poly)
+        src[static_cast<int>(ModSrc::Lfo1)] = lfoVal_[0];
+    if (p.lfo[1].poly)
+        src[static_cast<int>(ModSrc::Lfo2)] = lfoVal_[1];
+    src[static_cast<int>(ModSrc::None)] = 0.0f;
+
+    p.matrix->computeVoice(src, modOff_);
+    for (int i = 0; i < kDst; ++i)
+        modOff_.v[i] += p.mod.v[i];
+}
+
 void Voice::controlTick(const VoiceParams& p, const float* globalLfo) noexcept
 {
+    computeModOffsets(p);
+    auto mod = [this](ModDst d) noexcept { return modOff_.v[static_cast<int>(d)]; };
+
     // Glide (linear in semitones).
     if (glideStep_ != 0.0)
     {
@@ -208,7 +240,7 @@ void Voice::controlTick(const VoiceParams& p, const float* globalLfo) noexcept
     const float v = velocity_;
     const float atkScale = std::exp2(2.0f * clamp01(p.velAttack) * (1.0f - 2.0f * v));
     const float relScale = std::exp2(2.0f * clamp01(p.velRelease) * (2.0f * v - 1.0f));
-    const float repeatMul = octMul(3.0f * mod(p, ModDst::EnvRepeatRate));
+    const float repeatMul = octMul(3.0f * mod(ModDst::EnvRepeatRate));
 
     EnvParams fe = p.fenv;
     fe.velAttackScale = atkScale;
@@ -228,7 +260,7 @@ void Voice::controlTick(const VoiceParams& p, const float* globalLfo) noexcept
         const LfoParams& lp = p.lfo[i];
         if (lp.poly)
         {
-            const float rate = lp.hz * octMul(3.0f * mod(p, i == 0 ? ModDst::Lfo1Rate : ModDst::Lfo2Rate));
+            const float rate = lp.hz * octMul(3.0f * mod(i == 0 ? ModDst::Lfo1Rate : ModDst::Lfo2Rate));
             lfoVal_[i] = lfo_[i].process(rate, lp.wave, lp.fade);
         }
         else
@@ -241,46 +273,46 @@ void Voice::controlTick(const VoiceParams& p, const float* globalLfo) noexcept
     const double base1 = oscOverride_[1] ? oscCur_[1] : pitch_;
     const double keyPitch = (oscOverride_[0] || oscOverride_[1]) ? 0.5 * (base0 + base1) : pitch_;
     const double off2 = 12.0 * p.osc2Octave + p.osc2Semi + 0.01 * p.osc2FineCents;
-    const double semis0 = base0 + common + 24.0 * mod(p, ModDst::Osc1Pitch);
-    const double semis1 = base1 + off2 + common + 24.0 * mod(p, ModDst::Osc2Pitch);
+    const double semis0 = base0 + common + 24.0 * mod(ModDst::Osc1Pitch);
+    const double semis1 = base1 + off2 + common + 24.0 * mod(ModDst::Osc2Pitch);
     const double hzToInc = 440.0 / internalRate_;
     inc_[0] = std::clamp(hzToInc * std::exp2((semis0 - 69.0) / 12.0), 0.0, 0.45);
     inc_[1] = std::clamp(hzToInc * std::exp2((semis1 - 69.0) / 12.0), 0.0, 0.45);
     sync_ = p.sync;
 
-    osc_[0].setShape(clamp01(p.shape[0] + mod(p, ModDst::Osc1Shape)));
-    osc_[1].setShape(clamp01(p.shape[1] + mod(p, ModDst::Osc2Shape)));
-    osc_[0].setPulseWidth(clamp01(p.pw[0] + mod(p, ModDst::Osc1PW)));
-    osc_[1].setPulseWidth(clamp01(p.pw[1] + mod(p, ModDst::Osc2PW)));
+    osc_[0].setShape(clamp01(p.shape[0] + mod(ModDst::Osc1Shape)));
+    osc_[1].setShape(clamp01(p.shape[1] + mod(ModDst::Osc2Shape)));
+    osc_[0].setPulseWidth(clamp01(p.pw[0] + mod(ModDst::Osc1PW)));
+    osc_[1].setPulseWidth(clamp01(p.pw[1] + mod(ModDst::Osc2PW)));
 
     // Mix (kMixGain folded in).
-    const float bal = clamp01(p.balance + mod(p, ModDst::OscMix));
+    const float bal = clamp01(p.balance + mod(ModDst::OscMix));
     g1_ = (1.0f - bal) * kMixGain;
     g2_ = bal * kMixGain;
-    ringGain_ = clamp01(p.ring + mod(p, ModDst::RingLevel)) * kMixGain;
+    ringGain_ = clamp01(p.ring + mod(ModDst::RingLevel)) * kMixGain;
     noise_.setType(p.noiseType);
     const float noiseNorm = p.noiseType == NoiseType::White ? noiseNorm_ : 1.0f;
-    noiseGain_ = clamp01(p.noise + mod(p, ModDst::NoiseLevel)) * noiseNorm * kMixGain;
+    noiseGain_ = clamp01(p.noise + mod(ModDst::NoiseLevel)) * noiseNorm * kMixGain;
 
     // Filter.
     const float velEnv = 1.0f - clamp01(p.velEnvAmt) * (1.0f - v);
     const float cutOct = p.keytrack * static_cast<float>(keyPitch - 60.0) / 12.0f
                          + p.envAmt * 5.0f * fenvVal_ * velEnv
                          + p.lfoAmt * 3.0f * lfoVal_[p.lfoSrc == 1 ? 1 : 0]
-                         + 5.0f * mod(p, ModDst::Cutoff);
+                         + 5.0f * mod(ModDst::Cutoff);
     const float cutoff = std::clamp(p.cutoffHz * octMul(cutOct), 10.0f, static_cast<float>(0.45 * internalRate_));
-    const float res = clamp01(p.res + mod(p, ModDst::Resonance));
-    const float sep = std::clamp(p.sepOct + 3.0f * mod(p, ModDst::Separation), -3.0f, 3.0f);
-    float drive = std::clamp(p.driveDb + 24.0f * mod(p, ModDst::Drive), 0.0f, 24.0f);
+    const float res = clamp01(p.res + mod(ModDst::Resonance));
+    const float sep = std::clamp(p.sepOct + 3.0f * mod(ModDst::Separation), -3.0f, 3.0f);
+    float drive = std::clamp(p.driveDb + 24.0f * mod(ModDst::Drive), 0.0f, 24.0f);
     if (drive <= 0.01f)
         drive = 0.0f; // exactly linear input path
     filter_.set(p.fmode, cutoff, res, sep, drive);
 
     // Amplitude and pan.
     const float velGain = 1.0f - clamp01(p.velAmp) * (1.0f - v);
-    const float ampLevel = clamp01(1.0f + mod(p, ModDst::AmpLevel));
+    const float ampLevel = clamp01(1.0f + mod(ModDst::AmpLevel));
     ampGain_ = velGain * ampLevel * kOutGain;
-    const float pan = std::clamp(p.pan + panOffset_ + mod(p, ModDst::Pan), -1.0f, 1.0f);
+    const float pan = std::clamp(p.pan + panOffset_ + mod(ModDst::Pan), -1.0f, 1.0f);
     const float angle = (pan + 1.0f) * (std::numbers::pi_v<float> * 0.25f);
     panL_ = std::cos(angle);
     panR_ = std::sin(angle);

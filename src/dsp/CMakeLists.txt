@@ -1,4 +1,11 @@
 add_library(racso_dsp STATIC
+    Arpeggiator.h
+    fx/FxParams.h
+    Limiter.h
+    ModMatrix.cpp
+    ModMatrix.h
+    ParamSnapshot.cpp
+    ParamSnapshot.h
     DualFilter.cpp
     DualFilter.h
     Envelope.cpp

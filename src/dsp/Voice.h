@@ -15,6 +15,8 @@
 
 namespace racso
 {
+class ModMatrix;
+
 struct LfoParams
 {
     float hz = 1.0f;
@@ -55,6 +57,15 @@ struct VoiceParams
     LfoParams lfo[2];
     float pan = 0.0f;  // -1..1
     float bend = 0.0f; // pitch bend in semitones (already scaled by the bend range)
+
+    // Modulation. With `matrix` set, every control tick the voice copies `globalSrc` (this
+    // block's global source values: mono LFOs, wheel, aftertouch, expression, bend, macros;
+    // per-voice entries 0), fills in its own per-voice sources (filter / amp / mod env 0..1,
+    // velocity 0..1, key pitch (pitch - 60) / 60 clamped to +-1, random-per-note -1..1, and LFO
+    // 1/2 when poly) and asks the matrix for its offsets. `mod` is a static offset added on top
+    // (zero in the engine; tests use it to drive destinations directly without a matrix).
+    const ModMatrix* matrix = nullptr;
+    float globalSrc[static_cast<int>(ModSrc::Count)] = {};
     VoiceModOffsets mod;
 };
 
@@ -144,6 +155,7 @@ private:
     static constexpr float kMixGain = 0.5f;      // pre-filter headroom
     static constexpr float kOutGain = 1.41421356f; // cancels the centred pan's -3 dB
 
+    void computeModOffsets(const VoiceParams& p) noexcept;
     void controlTick(const VoiceParams& p, const float* globalLfo) noexcept;
     float renderInternalSample(const VoiceParams& p, const float* globalLfo) noexcept;
 
@@ -176,6 +188,7 @@ private:
     EnvParams aenvParams_;
     float fenvVal_ = 0.0f, menvVal_ = 0.0f;
     float lfoVal_[2] = { 0.0f, 0.0f };
+    VoiceModOffsets modOff_; // this tick's offsets (matrix + VoiceParams.mod)
     double inc_[2] = { 0.0, 0.0 };
     float g1_ = 1.0f, g2_ = 0.0f, ringGain_ = 0.0f, noiseGain_ = 0.0f, ampGain_ = 1.0f;
     bool sync_ = false;

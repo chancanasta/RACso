@@ -1,12 +1,12 @@
 #include "PluginProcessor.h"
-#include "PluginEditor.h"
 
 namespace racso
 {
 
 RacsoProcessor::RacsoProcessor()
     : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts(*this, nullptr, "RACso", createLayout())
+      apvts(*this, nullptr, "RACso", createLayout()),
+      snapshot_(apvts)
 {
 }
 
@@ -23,12 +23,28 @@ bool RacsoProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 void RacsoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
-    engine_.process(buffer, midi);
+
+    HostTransport transport;
+    if (auto* host = getPlayHead())
+    {
+        if (const auto pos = host->getPosition())
+        {
+            transport.playing = pos->getIsPlaying();
+            if (const auto bpm = pos->getBpm())
+                transport.bpm = *bpm;
+            if (const auto ppq = pos->getPpqPosition())
+                transport.ppqPosition = *ppq;
+        }
+    }
+
+    snapshot_.read(apvts);
+    engine_.process(buffer, midi, snapshot_, transport);
 }
 
 juce::AudioProcessorEditor* RacsoProcessor::createEditor()
 {
-    return new RacsoEditor(*this);
+    // Temporary until the custom UI lands: JUCE's generic parameter editor.
+    return new juce::GenericAudioProcessorEditor(*this);
 }
 
 } // namespace racso

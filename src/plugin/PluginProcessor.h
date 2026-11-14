@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "dsp/Engine.h"
+#include "dsp/ParamSnapshot.h"
 #include "dsp/Params.h"
 
 namespace racso
@@ -40,6 +41,7 @@ public:
     juce::AudioProcessorValueTreeState apvts;
 
 private:
+    ParamSnapshot snapshot_; // after apvts: resolves its parameter pointers from it
     Engine engine_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(RacsoProcessor)
