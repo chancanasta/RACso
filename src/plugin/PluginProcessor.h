@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cstdint>
 #include <functional>
 
@@ -30,10 +31,17 @@ namespace racso
 //   thread after the fade, the chord memory publishes through its double buffer and the engine
 //   fade is an atomic flag.
 // - Preset browsing (presets()) and program changes: message thread.
-// - On-screen keyboard and wheels (message thread) reach the audio thread through UiMidiQueue,
-//   a lock-free single-producer / single-consumer FIFO that processBlock drains. The keyboard's
-//   juce::MidiKeyboardState is only ever touched on the message thread (its internal lock is
-//   never taken by the audio thread).
+// - On-screen keyboard notes (message thread) reach the audio thread through UiMidiQueue, a
+//   lock-free single-producer / single-consumer FIFO that processBlock drains. The keyboard's
+//   juce::MidiKeyboardState is only ever touched on the message thread (its internal lock is never
+//   taken by the audio thread). The queue carries notes only: a note-on is refused when fewer than
+//   kNoteOffHeadroom slots are free or when its note-off and those of all other accepted held notes
+//   would not fit afterwards (its note-off is then dropped too), so an accepted note's note-off
+//   always fits. prepareToPlay / releaseResources mark the backlog for discarding and
+//   processBlockBypassed discards it; after a discard the next processed block releases every UI note
+//   the engine is still holding, so no voice is left stuck.
+// - The wheels are latest-value atomics (pitch bend 0..16383, CC 1 0..127); processBlock emits a
+//   bend / CC 1 event only when the value changed since the last block.
 
 // Fixed-capacity SPSC queue of short MIDI messages (status + up to two data bytes).
 // Producer: message thread only. Consumer: audio thread only. No allocation, no locks.
@@ -41,9 +49,18 @@ class UiMidiQueue
 {
 public:
     static constexpr int kCapacity = 512;
+    static constexpr int kNoteOffHeadroom = 128; // note-ons are refused when fewer slots are free
 
     // Returns false (message dropped) when full.
     bool push(uint8_t status, uint8_t d1, uint8_t d2) noexcept;
+    int freeSpace() const noexcept { return fifo_.getFreeSpace(); }
+    // Consumer only: drops up to n of the oldest messages.
+    void discard(int n) noexcept
+    {
+        int start1 = 0, size1 = 0, start2 = 0, size2 = 0;
+        fifo_.prepareToRead(n, start1, size1, start2, size2);
+        fifo_.finishedRead(size1 + size2);
+    }
     // Calls fn(const uint8_t* bytes, int size) for every queued message, oldest first.
     template <typename Fn>
     void drain(Fn&& fn) noexcept
@@ -84,9 +101,11 @@ public:
     ~RacsoProcessor() override;
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    // Bypassed: silence, and the queued on-screen notes are discarded (released on resume).
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -128,7 +147,8 @@ public:
     // On-screen keyboard state (message thread only); its note events are queued to the audio
     // thread. Lives here so held notes survive the editor being closed and reopened.
     juce::MidiKeyboardState& keyboardState() noexcept { return keyboardState_; }
-    // Message thread: queue pitch bend (-1..1) / mod wheel CC 1 (0..1) for the next block (channel 1).
+    // Message thread: set the on-screen pitch bend (-1..1) / mod wheel CC 1 (0..1); the next block
+    // sends it (channel 1) if it changed. Never uses queue capacity.
     void sendPitchBend(float bipolar);
     void sendModWheel(float unipolar);
     UiMidiQueue& uiMidi() noexcept { return uiMidi_; }
@@ -152,6 +172,12 @@ private:
     std::atomic<int> pendingProgram_ { -1 };
     juce::MidiKeyboardState keyboardState_;
     UiMidiQueue uiMidi_;
+    std::bitset<16 * 128> uiNoteAccepted_;  // message thread: note-ons that went into the queue
+    std::bitset<16 * 128> uiNoteSounding_;  // audio thread: UI note-ons delivered to the engine
+    std::atomic<int> uiDiscardCount_ { 0 }; // backlog to drop at the next block (prepare / release)
+    bool releaseUiNotes_ = false;           // audio thread: note-offs owed after a discard
+    std::atomic<int> uiBend_ { 8192 }, uiModWheel_ { 0 };
+    int sentBend_ = 8192, sentModWheel_ = 0; // audio thread: last values emitted
     juce::MidiBuffer merged_; // UI MIDI + host MIDI; storage reserved up front, reused every block
     std::atomic<float> hostBend_ { 0.0f }, hostModWheel_ { 0.0f };
     std::atomic<uint32_t> hostWheelSerial_ { 0 };

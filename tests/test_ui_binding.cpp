@@ -253,7 +253,7 @@ TEST_CASE("on-screen keyboard and wheels reach the engine through the ui midi qu
         proc.keyboardState().noteOn(1, 60, 0.8f);
         keys.pitchWheel().setValue(0.5f);
         keys.modWheel().setValue(1.0f);
-        CHECK(proc.uiMidi().numReady() == 3);
+        CHECK(proc.uiMidi().numReady() == 1); // wheels are latest-value atomics, not queue entries
 
         juce::AudioBuffer<float> buffer(2, 256);
         juce::MidiBuffer midi;
@@ -377,4 +377,142 @@ TEST_CASE("stepper steps choices with wrap and numbers with clamping", "[ui]")
     CHECK(juce::roundToInt(proc.apvts.getRawParameterValue(pid::osc2Semi)->load()) == 12);
     semi.step(-24);
     CHECK(semi.valueText() == "-12");
+}
+
+namespace
+{
+// Renders `seconds` of audio in 256-sample blocks with no host MIDI.
+void render(RacsoProcessor& proc, double seconds)
+{
+    juce::AudioBuffer<float> buffer(2, 256);
+    juce::MidiBuffer midi;
+    for (int i = 0; i < juce::roundToInt(seconds * 48000.0 / 256.0); ++i)
+    {
+        midi.clear();
+        proc.processBlock(buffer, midi);
+    }
+}
+} // namespace
+
+TEST_CASE("ui midi: wheel spam does not consume queue capacity", "[ui]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    proc.prepareToPlay(48000.0, 256);
+    for (int i = 0; i < 5000; ++i)
+    {
+        proc.sendPitchBend(std::sin(static_cast<float>(i) * 0.01f));
+        proc.sendModWheel(static_cast<float>(i % 128) / 127.0f);
+    }
+    CHECK(proc.uiMidi().numReady() == 0);
+    CHECK(proc.uiMidi().freeSpace() == UiMidiQueue::kCapacity - 1); // AbstractFifo keeps one slot empty
+
+    // Notes still get through after the spam.
+    proc.keyboardState().noteOn(1, 60, 0.8f);
+    CHECK(proc.uiMidi().numReady() == 1);
+    render(proc, 0.05);
+    CHECK(proc.engine().voices().activeVoiceCount() > 0);
+    proc.keyboardState().noteOff(1, 60, 0.0f);
+    render(proc, 2.0);
+    CHECK(proc.engine().voices().activeVoiceCount() == 0);
+}
+
+TEST_CASE("ui midi: 1000 key presses while audio is stopped leave no stuck voices", "[ui]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    proc.prepareToPlay(48000.0, 256);
+    render(proc, 0.01);
+
+    // processBlock is not running (device stopped, host suspended) while the keys are played.
+    for (int i = 0; i < 1000; ++i)
+    {
+        const int note = 36 + i % 61;
+        proc.keyboardState().noteOn(1, note, 0.8f);
+        proc.keyboardState().noteOff(1, note, 0.0f);
+    }
+    CHECK(proc.uiMidi().numReady() <= UiMidiQueue::kCapacity - UiMidiQueue::kNoteOffHeadroom + 1);
+
+    SECTION("resume without a reset")
+    {
+        render(proc, 3.0);
+    }
+    SECTION("resume after releaseResources / prepareToPlay")
+    {
+        proc.releaseResources();
+        proc.prepareToPlay(48000.0, 256);
+        render(proc, 3.0);
+    }
+    CHECK(proc.uiMidi().numReady() == 0);
+    CHECK(proc.engine().voices().soundingNoteCount() == 0);
+    CHECK(proc.engine().voices().activeVoiceCount() == 0);
+}
+
+TEST_CASE("ui midi: bypass discards queued notes and releases held ones on resume", "[ui]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+    proc.prepareToPlay(48000.0, 256);
+
+    proc.keyboardState().noteOn(1, 60, 0.8f);
+    render(proc, 0.05);
+    REQUIRE(proc.engine().voices().activeVoiceCount() > 0);
+
+    // Bypassed while the key is released (its note-off is discarded with the backlog), plus a
+    // stale note that must never sound.
+    proc.keyboardState().noteOff(1, 60, 0.0f);
+    proc.keyboardState().noteOn(1, 64, 0.8f);
+    juce::AudioBuffer<float> buffer(2, 256);
+    buffer.applyGain(0.0f);
+    buffer.setSample(0, 0, 1.0f);
+    juce::MidiBuffer midi;
+    proc.processBlockBypassed(buffer, midi);
+    CHECK(proc.uiMidi().numReady() == 0);
+    CHECK(buffer.getMagnitude(0, buffer.getNumSamples()) == 0.0f); // a synth is silent when bypassed
+
+    // Un-bypass: the held UI note is released, the stale one never started.
+    render(proc, 3.0);
+    CHECK(proc.engine().voices().soundingNoteCount() == 0);
+    CHECK(proc.engine().voices().activeVoiceCount() == 0);
+    proc.keyboardState().noteOff(1, 64, 0.0f); // late release of the discarded note is harmless
+    render(proc, 0.1);
+    CHECK(proc.engine().voices().activeVoiceCount() == 0);
+}
+
+TEST_CASE("ui midi: note-ons are refused near capacity but note-offs still fit", "[ui]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir);
+
+    // 400 held keys across four channels, no audio running.
+    for (int i = 0; i < 400; ++i)
+        proc.keyboardState().noteOn(1 + i / 100, i % 100, 0.8f);
+    const int accepted = proc.uiMidi().numReady();
+    CHECK(accepted > 0);
+    CHECK(accepted < 400);                                                    // later note-ons were refused
+    CHECK(proc.uiMidi().freeSpace() >= accepted);                             // room for every note-off
+    CHECK(proc.uiMidi().freeSpace() >= UiMidiQueue::kNoteOffHeadroom - 1);
+
+    // A refused note's note-off is dropped; every accepted note's note-off is queued.
+    proc.keyboardState().noteOff(4, 99, 0.0f);
+    CHECK(proc.uiMidi().numReady() == accepted);
+    for (int i = 0; i < 400; ++i)
+        proc.keyboardState().noteOff(1 + i / 100, i % 100, 0.0f);
+    CHECK(proc.uiMidi().numReady() == 2 * accepted);
+
+    // Single-channel playing (the on-screen keyboard): all 128 keys held at once are accepted.
+    proc.prepareToPlay(48000.0, 256);
+    render(proc, 0.01);
+    for (int n = 0; n < 128; ++n)
+        proc.keyboardState().noteOn(1, n, 0.8f);
+    CHECK(proc.uiMidi().numReady() == 128);
+    for (int n = 0; n < 128; ++n)
+        proc.keyboardState().noteOff(1, n, 0.0f);
+    CHECK(proc.uiMidi().numReady() == 256);
+    render(proc, 3.0);
+    CHECK(proc.engine().voices().activeVoiceCount() == 0);
 }

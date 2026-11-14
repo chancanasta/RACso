@@ -36,6 +36,22 @@ void RacsoProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     engine_.prepare(sampleRate, samplesPerBlock);
     // Room for a dense block of host MIDI plus a full UI queue, so merging does not allocate.
     merged_.ensureSize(static_cast<size_t>(juce::jmax(8192, samplesPerBlock * 16)));
+    // Notes queued while audio was stopped are stale: drop them at the first block (messages queued
+    // after this point still play).
+    uiDiscardCount_.store(uiMidi_.numReady(), std::memory_order_release);
+}
+
+void RacsoProcessor::releaseResources()
+{
+    uiDiscardCount_.store(uiMidi_.numReady(), std::memory_order_release);
+}
+
+void RacsoProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    buffer.clear();
+    uiDiscardCount_.store(0, std::memory_order_relaxed);
+    uiMidi_.discard(uiMidi_.numReady());
+    releaseUiNotes_ = true; // the discarded messages may have held note-offs
 }
 
 bool UiMidiQueue::push(uint8_t status, uint8_t d1, uint8_t d2) noexcept
@@ -52,25 +68,40 @@ bool UiMidiQueue::push(uint8_t status, uint8_t d1, uint8_t d2) noexcept
 
 void RacsoProcessor::handleNoteOn(juce::MidiKeyboardState*, int channel, int note, float velocity)
 {
+    const auto ch = static_cast<size_t>((channel - 1) & 0x0F), n = static_cast<size_t>(note & 0x7F);
+    // Keep headroom so the note-off of every accepted, still-held note always fits: after this
+    // note-on there must be a free slot for each held note's note-off, this one included.
+    const int free = uiMidi_.freeSpace();
+    const int held = static_cast<int>(uiNoteAccepted_.count()) + (uiNoteAccepted_.test(ch * 128 + n) ? 0 : 1);
+    if (free < UiMidiQueue::kNoteOffHeadroom || free < held + 1)
+    {
+        uiNoteAccepted_.reset(ch * 128 + n);
+        return;
+    }
     const auto vel = static_cast<uint8_t>(juce::jlimit(1, 127, juce::roundToInt(velocity * 127.0f)));
-    uiMidi_.push(static_cast<uint8_t>(0x90 | ((channel - 1) & 0x0F)), static_cast<uint8_t>(note & 0x7F), vel);
+    uiNoteAccepted_.set(ch * 128 + n, uiMidi_.push(static_cast<uint8_t>(0x90 | ch), static_cast<uint8_t>(n), vel));
 }
 
 void RacsoProcessor::handleNoteOff(juce::MidiKeyboardState*, int channel, int note, float)
 {
-    uiMidi_.push(static_cast<uint8_t>(0x80 | ((channel - 1) & 0x0F)), static_cast<uint8_t>(note & 0x7F), 0);
+    const auto ch = static_cast<size_t>((channel - 1) & 0x0F), n = static_cast<size_t>(note & 0x7F);
+    if (!uiNoteAccepted_.test(ch * 128 + n)) // its note-on was refused: nothing to release
+        return;
+    uiNoteAccepted_.reset(ch * 128 + n);
+    const bool queued = uiMidi_.push(static_cast<uint8_t>(0x80 | ch), static_cast<uint8_t>(n), 0);
+    jassert(queued); // guaranteed by the note-on admission rule
+    juce::ignoreUnused(queued);
 }
 
 void RacsoProcessor::sendPitchBend(float bipolar)
 {
     const float b = juce::jlimit(-1.0f, 1.0f, bipolar);
-    const int v = juce::jlimit(0, 16383, 8192 + juce::roundToInt(b * (b >= 0.0f ? 8191.0f : 8192.0f)));
-    uiMidi_.push(0xE0, static_cast<uint8_t>(v & 0x7F), static_cast<uint8_t>((v >> 7) & 0x7F));
+    uiBend_.store(juce::jlimit(0, 16383, 8192 + juce::roundToInt(b * (b >= 0.0f ? 8191.0f : 8192.0f))), std::memory_order_relaxed);
 }
 
 void RacsoProcessor::sendModWheel(float unipolar)
 {
-    uiMidi_.push(0xB0, 1, static_cast<uint8_t>(juce::jlimit(0, 127, juce::roundToInt(unipolar * 127.0f))));
+    uiModWheel_.store(juce::jlimit(0, 127, juce::roundToInt(unipolar * 127.0f)), std::memory_order_relaxed);
 }
 
 bool RacsoProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -119,11 +150,46 @@ void RacsoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     // On-screen keyboard / wheels: merged at the start of the block into a buffer whose storage
     // was reserved up front (clear() keeps it), so this does not allocate in practice.
+    if (const int stale = uiDiscardCount_.exchange(0, std::memory_order_acq_rel); stale > 0)
+    {
+        uiMidi_.discard(stale);
+        releaseUiNotes_ = true;
+    }
     juce::MidiBuffer* toEngine = &midi;
-    if (uiMidi_.numReady() > 0)
+    const int bend = uiBend_.load(std::memory_order_relaxed);
+    const int modWheel = uiModWheel_.load(std::memory_order_relaxed);
+    if (releaseUiNotes_ || uiMidi_.numReady() > 0 || bend != sentBend_ || modWheel != sentModWheel_)
     {
         merged_.clear();
-        uiMidi_.drain([this](const uint8_t* bytes, int size) { merged_.addEvent(bytes, size, 0); });
+        if (releaseUiNotes_) // note-offs for UI notes whose release may have been discarded
+        {
+            for (size_t i = 0; i < uiNoteSounding_.size(); ++i)
+                if (uiNoteSounding_.test(i))
+                {
+                    const uint8_t off[3] = { static_cast<uint8_t>(0x80 | (i / 128)), static_cast<uint8_t>(i % 128), 0 };
+                    merged_.addEvent(off, 3, 0);
+                }
+            uiNoteSounding_.reset();
+            releaseUiNotes_ = false;
+        }
+        uiMidi_.drain([this](const uint8_t* bytes, int size)
+                      {
+                          const size_t key = static_cast<size_t>(bytes[0] & 0x0F) * 128 + (bytes[1] & 0x7F);
+                          uiNoteSounding_.set(key, (bytes[0] & 0xF0) == 0x90 && bytes[2] > 0);
+                          merged_.addEvent(bytes, size, 0);
+                      });
+        if (bend != sentBend_)
+        {
+            const uint8_t msg[3] = { 0xE0, static_cast<uint8_t>(bend & 0x7F), static_cast<uint8_t>((bend >> 7) & 0x7F) };
+            merged_.addEvent(msg, 3, 0);
+            sentBend_ = bend;
+        }
+        if (modWheel != sentModWheel_)
+        {
+            const uint8_t msg[3] = { 0xB0, 1, static_cast<uint8_t>(modWheel) };
+            merged_.addEvent(msg, 3, 0);
+            sentModWheel_ = modWheel;
+        }
         merged_.addEvents(midi, 0, -1, 0);
         toEngine = &merged_;
     }
