@@ -1,5 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <functional>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -253,46 +256,57 @@ TEST_CASE("publishCustom swaps atomically; retired sets wait for the in-flight b
     REQUIRE(bank.custom()->harmonics[0][0] == 0.125f);
 }
 
-TEST_CASE("a set seen unreachable mid-block is freed after the next block boundary", "[wavetable]")
+TEST_CASE("sets unreachable during a block are freed only by a GC outside any block", "[wavetable]")
 {
     const int baseline = CustomWaveSet::liveCount();
     WaveBank bank;
     bank.beginAudioBlock();
     const CustomWaveSet* old = bank.custom();
     bank.publishCustom(makeCustomWaveSet(WaveBank::defaultCustomHarmonics()));
-    bank.collectGarbage(); // records "unreachable while block N in flight"
+    bank.collectGarbage(); // block N in flight: nothing freed
     REQUIRE(CustomWaveSet::liveCount() == baseline + 2);
     REQUIRE(old->tables[0].mip[0][0] == old->tables[0].mip[0][0]); // still readable
     bank.endAudioBlock();
-    bank.beginAudioBlock(); // block N+1 cannot reach the old set any more
+    bank.beginAudioBlock(); // block N+1 in flight: still nothing freed (no quiet window)
     bank.collectGarbage();
-    REQUIRE(CustomWaveSet::liveCount() == baseline + 1);
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 2);
     bank.endAudioBlock();
+    bank.collectGarbage(); // quiet window
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 1);
 }
+
+namespace
+{
+auto markedSet(float marker)
+{
+    auto h = WaveBank::defaultCustomHarmonics();
+    h[1][1] = marker;
+    return makeCustomWaveSet(h);
+}
+} // namespace
 
 TEST_CASE("staged sets go live only on commit, newest generation wins", "[wavetable]")
 {
     const int baseline = CustomWaveSet::liveCount();
     WaveBank bank;
-    auto makeSet = [](float marker)
-    {
-        auto h = WaveBank::defaultCustomHarmonics();
-        h[1][1] = marker;
-        return makeCustomWaveSet(h);
-    };
     const CustomWaveSet* initial = bank.custom();
 
-    bank.stageCustom(makeSet(0.1f));
+    bank.stageCustom(markedSet(0.1f));
     REQUIRE(bank.custom() == initial); // not live yet
     REQUIRE(bank.hasPending());
     REQUIRE(bank.customHarmonics()[1][1] == 0.1f); // reports the newest recipe
 
-    bank.stageCustom(makeSet(0.2f)); // supersedes the first staged set
+    bank.stageCustom(markedSet(0.2f)); // supersedes the first staged set
     bank.collectGarbage();
     REQUIRE(CustomWaveSet::liveCount() == baseline + 2); // initial + second staged
 
+    // A raised veto (patch fade pending) blocks the commit.
+    std::atomic<bool> veto { true };
     bank.beginAudioBlock();
-    REQUIRE(bank.commitPending());
+    REQUIRE_FALSE(bank.commitPending(&veto));
+    REQUIRE(bank.custom() == initial);
+    veto = false;
+    REQUIRE(bank.commitPending(&veto));
     REQUIRE(bank.custom()->harmonics[1][1] == 0.2f);
     REQUIRE_FALSE(bank.hasPending());
     REQUIRE_FALSE(bank.commitPending());
@@ -300,38 +314,105 @@ TEST_CASE("staged sets go live only on commit, newest generation wins", "[waveta
     bank.collectGarbage();
     REQUIRE(CustomWaveSet::liveCount() == baseline + 1);
 
-    // A staged set taken by the audio thread that loses to a newer publish is discarded.
-    bank.stageCustom(makeSet(0.3f));
-    bank.beginAudioBlock();
-    const CustomWaveSet* taken = bank.takePending();
-    REQUIRE(taken != nullptr);
-    bank.publishCustom(makeSet(0.4f)); // newer generation, live immediately
-    REQUIRE_FALSE(bank.makeLive(taken));
-    REQUIRE(bank.custom()->harmonics[1][1] == 0.4f);
-    bank.collectGarbage(); // "taken" is unreachable but the block is in flight: kept
-    REQUIRE(taken->harmonics[1][1] == 0.3f);
-    bank.endAudioBlock();
-    bank.collectGarbage();
-    REQUIRE(CustomWaveSet::liveCount() == baseline + 1);
-
-    // A publish drops an older staged set.
-    bank.stageCustom(makeSet(0.5f));
-    bank.publishCustom(makeSet(0.6f));
+    // A publish drops an older staged set; it can never go live afterwards.
+    bank.stageCustom(markedSet(0.5f));
+    bank.publishCustom(markedSet(0.6f));
     REQUIRE_FALSE(bank.hasPending());
     bank.beginAudioBlock();
     REQUIRE_FALSE(bank.commitPending());
     bank.endAudioBlock();
     REQUIRE(bank.custom()->harmonics[1][1] == 0.6f);
+    bank.collectGarbage();
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 1);
+}
 
-    // returnPending puts a taken set back unless something newer was staged.
-    bank.stageCustom(makeSet(0.7f));
-    bank.beginAudioBlock();
-    const CustomWaveSet* t2 = bank.takePending();
-    bank.returnPending(t2);
-    REQUIRE(bank.hasPending());
-    REQUIRE(bank.commitPending());
-    REQUIRE(bank.custom()->harmonics[1][1] == 0.7f);
+namespace racso
+{
+// Test-only access: runs a callback between collectGarbage()'s two atomic loads, i.e. inside the
+// window in which the message thread may be preempted while the audio thread keeps running.
+struct WaveBankTestAccess
+{
+    static void setBetweenLoadsHook(WaveBank& bank, std::function<void()> hook)
+    {
+        bank.betweenLoadsHook_ = std::move(hook);
+    }
+};
+} // namespace racso
+
+TEST_CASE("GC race: a full audio block commits a staged set inside the snapshot window", "[wavetable]")
+{
+    const int baseline = CustomWaveSet::liveCount();
+    WaveBank bank;
+    const CustomWaveSet* initial = bank.custom();
+    bank.stageCustom(markedSet(0.3f));
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 2);
+
+    const CustomWaveSet* committed = nullptr;
+    WaveBankTestAccess::setBetweenLoadsHook(bank, [&] {
+        bank.beginAudioBlock(); // audio thread: block starts,
+        REQUIRE(bank.commitPending()); // moves the staged set from pending_ to custom_,
+        committed = bank.custom();
+        bank.endAudioBlock(); // and ends before the GC's second load
+    });
+    bank.collectGarbage();
+    WaveBankTestAccess::setBetweenLoadsHook(bank, {});
+
+    REQUIRE(committed != nullptr);
+    REQUIRE(bank.custom() == committed);
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 2); // the live set must not have been freed
+    REQUIRE(bank.ownedSetCount() == 2);
+    REQUIRE(committed->harmonics[1][1] == 0.3f);
+
+    bank.collectGarbage(); // quiet window: only the replaced initial set goes
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 1);
+    REQUIRE(bank.custom() == committed);
+    REQUIRE(bank.custom() != initial);
+    REQUIRE(committed->harmonics[1][1] == 0.3f);
+}
+
+TEST_CASE("GC race: a block that starts inside the snapshot window keeps its sets", "[wavetable]")
+{
+    const int baseline = CustomWaveSet::liveCount();
+    WaveBank bank;
+    bank.publishCustom(markedSet(0.4f)); // the constructor's set is now unreachable
+    bank.stageCustom(markedSet(0.45f));
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 3);
+
+    const CustomWaveSet* held = nullptr;
+    WaveBankTestAccess::setBetweenLoadsHook(bank, [&] {
+        bank.beginAudioBlock(); // block starts and is still running when the GC finishes
+        held = bank.custom();
+        REQUIRE(bank.commitPending()); // replaces the set it holds; it must survive this block
+    });
+    bank.collectGarbage();
+    WaveBankTestAccess::setBetweenLoadsHook(bank, {});
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 3); // nothing freed
+    REQUIRE(held->harmonics[1][1] == 0.4f);
+
+    bank.collectGarbage(); // block still in flight: nothing freed
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 3);
+    REQUIRE(held->harmonics[1][1] == 0.4f);
     bank.endAudioBlock();
+
+    bank.collectGarbage();
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 1);
+    REQUIRE(bank.custom()->harmonics[1][1] == 0.45f);
+}
+
+TEST_CASE("GC race: a block running across the whole window keeps everything", "[wavetable]")
+{
+    const int baseline = CustomWaveSet::liveCount();
+    WaveBank bank;
+    bank.stageCustom(markedSet(0.7f));
+    bank.beginAudioBlock(); // block N runs through the entire GC
+    WaveBankTestAccess::setBetweenLoadsHook(bank, [&] { REQUIRE(bank.commitPending()); });
+    bank.collectGarbage();
+    WaveBankTestAccess::setBetweenLoadsHook(bank, {});
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 2);
+    bank.endAudioBlock();
+    bank.collectGarbage();
+    REQUIRE(CustomWaveSet::liveCount() == baseline + 1);
+    REQUIRE(bank.custom()->harmonics[1][1] == 0.7f);
 }
 
 TEST_CASE("WaveBank destroys its custom sets", "[wavetable]")

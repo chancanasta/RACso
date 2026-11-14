@@ -151,17 +151,10 @@ void Engine::process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi, c
         patchFadeHold_ = static_cast<int>(std::ceil(kPatchFadeSeconds * sampleRate_));
     }
     // A staged custom wave set (patch load) goes live only once the fade is over, so no sounding
-    // voice jumps to a different table. The patch requests its fade before staging, so the flag
-    // is re-checked after taking the set: if it is set now, this set belongs to a fade that starts
-    // next block, and it goes back.
+    // voice jumps to a different table. The fade flag is the veto: the patch requests its fade
+    // before staging, and commitPending checks it after loading the staged set.
     if (patchFadeHold_ == 0)
-        if (const CustomWaveSet* staged = bank_->takePending())
-        {
-            if (patchFadeRequest_.load(std::memory_order_seq_cst))
-                bank_->returnPending(staged);
-            else
-                bank_->makeLive(staged);
-        }
+        bank_->commitPending(&patchFadeRequest_);
 
     // Block-rate state: choice / int / bool parameters apply immediately.
     vm_->configure(s.voice);

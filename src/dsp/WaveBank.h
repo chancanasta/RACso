@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -39,18 +40,17 @@ std::unique_ptr<CustomWaveSet> makeCustomWaveSet(const CustomWaveSet::Harmonics&
 // Custom-set lifetime protocol
 // - Sets reach the audio thread only through two atomics: custom_ (live) and pending_ (staged).
 //   custom_ only ever moves to a newer generation (compare-exchange on both threads), so a
-//   superseded staged set can never become live after a newer publish.
+//   superseded staged set can never become live after a newer publish. The audio thread commits
+//   a staged set by making it live first and clearing pending_ afterwards.
 // - The audio thread brackets every block with beginAudioBlock() / endAudioBlock() (a sequence
-//   counter that is odd while a block is in flight; see AudioBlockScope) and only takes set
-//   pointers from the two atomics inside a block. Voices re-read custom() on every render call
-//   and never dereference stale table pointers while idle.
-// - collectGarbage() frees a set only when it is in neither atomic AND no block that could have
-//   picked it up is still in flight. The first time a set is seen unreachable, the sequence
-//   counter is recorded. The set is freed at once if no block was in flight then; otherwise
-//   it is freed once the counter has moved on (that block has ended, and later blocks can no
-//   longer reach the set). So any number of publishes / stages inside one audio block can never
-//   free a set that block may still use. With no audio thread running, unreachable sets are
-//   freed by the next collectGarbage().
+//   counter that is odd while a block is in flight; see AudioBlockScope) and only holds set
+//   pointers inside a block. Voices re-read custom() on every render call and never dereference
+//   stale table pointers while idle.
+// - collectGarbage() frees sets only in a quiet window: the counter is read before and after
+//   loading both atomics, and only if both reads are equal and even (no block in flight at any
+//   moment of the window) are the sets in neither atomic freed. Otherwise nothing is freed and a
+//   later call retries (see the argument above collectGarbage() in WaveBank.cpp). So any number
+//   of publishes / stages during a block can never free a set that block may use.
 class WaveBank
 {
 public:
@@ -79,15 +79,10 @@ public:
     // not committed yet is superseded.
     void stageCustom(std::unique_ptr<CustomWaveSet> set);
 
-    // Audio thread, inside a block: swaps a staged set in (pointer exchange + compare-exchange;
-    // no allocation, no lock). Returns true if a set went live.
-    bool commitPending() noexcept;
-    // The two halves of commitPending(), for callers that must re-check a condition after taking
-    // the staged set (audio thread, inside a block). returnPending() puts it back unless a newer
-    // set was staged meanwhile (then it is dropped and later freed by collectGarbage()).
-    const CustomWaveSet* takePending() noexcept { return pending_.exchange(nullptr, std::memory_order_seq_cst); }
-    bool makeLive(const CustomWaveSet* set) noexcept;
-    void returnPending(const CustomWaveSet* set) noexcept;
+    // Audio thread, inside a block: makes a staged set live (atomic loads + compare-exchanges; no
+    // allocation, no lock). If `veto` is given and set when checked (after the staged set was
+    // loaded), nothing happens. Returns true if a set went live.
+    bool commitPending(const std::atomic<bool>* veto = nullptr) noexcept;
     bool hasPending() const noexcept { return pending_.load(std::memory_order_seq_cst) != nullptr; }
 
     // Audio thread: bracket each block (see the protocol above).
@@ -105,8 +100,9 @@ public:
         WaveBank& bank_;
     };
 
-    // Any non-audio thread (same mutex). Frees the sets that can no longer be in use (see above).
-    // Call periodically (e.g. from a timer) and before publishing; nothing is freed otherwise.
+    // Any non-audio thread (same mutex). Frees the sets that can no longer be in use, if it runs
+    // in a quiet window (see above). Call periodically (e.g. from a timer) and before publishing;
+    // nothing is freed otherwise.
     void collectGarbage();
 
     // Any non-audio thread (same mutex): the recipes of the newest set published or staged (what
@@ -121,11 +117,11 @@ public:
     static CustomWaveSet::Harmonics defaultCustomHarmonics();
 
 private:
+    friend struct WaveBankTestAccess; // tests: injects work between collectGarbage()'s loads
+
     struct Owned
     {
         std::unique_ptr<CustomWaveSet> set;
-        bool unreachable = false; // seen in neither atomic by an earlier collectGarbage()
-        uint64_t seqWhenUnreachable = 0;
     };
     CustomWaveSet* adopt(std::unique_ptr<CustomWaveSet> set); // caller holds mutex_
     static void advanceLive(std::atomic<const CustomWaveSet*>& live, const CustomWaveSet* set) noexcept;
@@ -136,5 +132,6 @@ private:
     mutable std::mutex mutex_;          // guards owned_ / nextGeneration_ (never the audio thread)
     std::vector<Owned> owned_;
     uint64_t nextGeneration_ = 0;
+    std::function<void()> betweenLoadsHook_; // set only by WaveBankTestAccess
 };
 } // namespace racso

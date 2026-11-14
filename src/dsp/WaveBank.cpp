@@ -180,53 +180,48 @@ void WaveBank::stageCustom(std::unique_ptr<CustomWaveSet> set)
     pending_.store(adopt(std::move(set)), std::memory_order_seq_cst);
 }
 
-bool WaveBank::commitPending() noexcept
+bool WaveBank::commitPending(const std::atomic<bool>* veto) noexcept
 {
-    return makeLive(takePending());
-}
-
-bool WaveBank::makeLive(const CustomWaveSet* set) noexcept
-{
-    if (set == nullptr)
+    // The set stays in pending_ until it is in custom_, so it is always in at least one atomic.
+    const CustomWaveSet* staged = pending_.load(std::memory_order_seq_cst);
+    if (staged == nullptr)
         return false;
-    advanceLive(custom_, set);
-    return custom_.load(std::memory_order_seq_cst) == set;
+    // Checked after loading `staged`: whoever staged it raised the veto (patch fade) first, so a
+    // set staged together with a fade request is never committed before that fade.
+    if (veto != nullptr && veto->load(std::memory_order_seq_cst))
+        return false;
+    advanceLive(custom_, staged); // fails harmlessly if a newer set was published meanwhile
+    pending_.compare_exchange_strong(staged, nullptr, std::memory_order_seq_cst);
+    return custom_.load(std::memory_order_seq_cst) == staged;
 }
 
-void WaveBank::returnPending(const CustomWaveSet* set) noexcept
-{
-    const CustomWaveSet* expected = nullptr;
-    if (set != nullptr)
-        pending_.compare_exchange_strong(expected, set, std::memory_order_seq_cst);
-}
-
+// Correctness argument. The audio thread only touches custom_ / pending_ and only holds set
+// pointers in locals between beginAudioBlock() and endAudioBlock(); every other writer of the two
+// atomics holds mutex_, which is held here too. The counter is read before (s0) and after (s1) the
+// two atomic loads. If s0 == s1 and it is even, no audio block was in flight at any moment of
+// that window: the atomics did not change during it (so the two loads form an exact snapshot) and
+// no audio local held any set. A set in neither atomic at that point is therefore unreachable for
+// good: later blocks take pointers only from the atomics, and nobody stores an old pointer back
+// (publish / stage only store new sets, the audio thread only moves pending_ into custom_). Any
+// other window (a block was or became in flight) frees nothing, because a block may hold a set
+// out of the atomics, e.g. one it read from pending_ just before a stage replaced it, and could
+// still make it live. Such sets are freed by a later collectGarbage() that hits a quiet window
+// (the processor's timer calls it at 30 Hz; blocks are short, so gaps between them are common).
 void WaveBank::collectGarbage()
 {
     const std::lock_guard<std::mutex> lock(mutex_);
-    // Order matters (see the protocol in the header): both atomics first, then the block counter.
-    const CustomWaveSet* live = custom_.load(std::memory_order_seq_cst);
+    const uint64_t s0 = audioSeq_.load(std::memory_order_seq_cst);
     const CustomWaveSet* staged = pending_.load(std::memory_order_seq_cst);
-    const uint64_t seq = audioSeq_.load(std::memory_order_seq_cst);
+    if (betweenLoadsHook_)
+        betweenLoadsHook_(); // tests only (WaveBankTestAccess): simulate audio work in the window
+    const CustomWaveSet* live = custom_.load(std::memory_order_seq_cst);
+    const uint64_t s1 = audioSeq_.load(std::memory_order_seq_cst);
+    if (s0 != s1 || (s1 & 1u) != 0u)
+        return;
 
-    for (auto it = owned_.begin(); it != owned_.end();)
-    {
-        if (it->set.get() == live || it->set.get() == staged)
-        {
-            it->unreachable = false;
-            ++it;
-            continue;
-        }
-        if (!it->unreachable)
-        {
-            it->unreachable = true;
-            it->seqWhenUnreachable = seq;
-        }
-        const bool blockWasInFlight = (it->seqWhenUnreachable & 1u) != 0u;
-        if (!blockWasInFlight || seq != it->seqWhenUnreachable)
-            it = owned_.erase(it);
-        else
-            ++it;
-    }
+    owned_.erase(std::remove_if(owned_.begin(), owned_.end(),
+                                [&](const Owned& o) { return o.set.get() != live && o.set.get() != staged; }),
+                 owned_.end());
 }
 
 CustomWaveSet::Harmonics WaveBank::customHarmonics() const
