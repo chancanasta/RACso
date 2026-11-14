@@ -8,17 +8,18 @@ namespace
 {
 // Vertical bands (reference pixels).
 constexpr int headerY = 8, headerH = 52;
-constexpr int row1Y = headerY + headerH + PanelLayout::gap, row1H = 200;
-constexpr int row2Y = row1Y + row1H + PanelLayout::gap, row2H = 180;
-constexpr int macroY = row2Y + row2H + PanelLayout::gap, macroH = 76;
+constexpr int row1Y = headerY + headerH + PanelLayout::gap, row1H = 176;
+constexpr int row2Y = row1Y + row1H + PanelLayout::gap, row2H = 196;
+constexpr int macroY = row2Y + row2H + PanelLayout::gap, macroH = 90;
 constexpr int keysY = macroY + macroH + PanelLayout::gap;
 constexpr int keysH = PanelLayout::refH - 8 - keysY;
 
 constexpr int contentW = PanelLayout::refW - 2 * PanelLayout::margin; // 1132
 
 // Section widths per row; the last section of a row takes the remainder.
-constexpr int oscW = 210, osc2W = 252, mixW = 122, filterW = 252;
-constexpr int lfoW = 232, arpW = 222, voiceW = 172, modW = 206;
+constexpr int oscW = 180, osc2W = 250, mixW = 118, filterW = 280;
+constexpr int lfoW = 170, arpW = 212, voiceW = 218, modW = 140;
+constexpr int masterW = 320;
 
 juce::Rectangle<int> rowSlot(int y, int h, int x, int w) { return { PanelLayout::margin + x, y, w, h }; }
 } // namespace
@@ -50,7 +51,8 @@ juce::Rectangle<int> PanelLayout::section(SectionId id)
             return rowSlot(row2Y, row2H, x, contentW - x);
         }
 
-        case SectionId::Macros:     return rowSlot(macroY, macroH, 0, contentW);
+        case SectionId::Macros:     return rowSlot(macroY, macroH, 0, contentW - masterW - g);
+        case SectionId::Master:     return rowSlot(macroY, macroH, contentW - masterW, masterW);
         case SectionId::Keyboard:   return rowSlot(keysY, keysH, 0, contentW);
     }
     jassertfalse;
@@ -78,6 +80,7 @@ juce::String PanelLayout::title(SectionId id)
         case SectionId::ModMatrix:  return "MOD MATRIX";
         case SectionId::Fx:         return "FX";
         case SectionId::Macros:     return "MACROS";
+        case SectionId::Master:     return "MASTER";
         case SectionId::Keyboard:   return "KEYBOARD";
     }
     return {};
@@ -99,6 +102,7 @@ juce::Colour PanelLayout::accent(SectionId id)
         case SectionId::VoiceGlide:
         case SectionId::ModMatrix:
         case SectionId::Macros:
+        case SectionId::Master:
         case SectionId::Keyboard:   return theme::neutral;
     }
     return theme::neutral;

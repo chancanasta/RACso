@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace racso
@@ -20,7 +22,11 @@ public:
     juce::String line(int row) const; // the text currently displayed on row 0 or 1
     static constexpr int revertDelayMs() { return 1500; }
 
+    // Called on a left click (the editor routes it to the preset browser hook).
+    std::function<void()> onClick;
+
     void paint(juce::Graphics&) override;
+    void mouseUp(const juce::MouseEvent&) override;
 
 private:
     void timerCallback() override;

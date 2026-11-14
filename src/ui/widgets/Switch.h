@@ -10,7 +10,8 @@ namespace racso
 {
 // Multi-position selector: one LED + label per position, stacked vertically; click a row to select
 // it. Bound to a choice parameter (one row per choice) or a bool parameter (a single on/off row
-// labelled with the switch label).
+// labelled with the switch label). A bool switch less than 30 px tall is drawn compact: one row with
+// the LED and the switch label. Rows shrink (down to 11 px) to fit the given height.
 class Switch : public juce::Component
 {
 public:
@@ -35,6 +36,7 @@ public:
 private:
     void setIndexFromParam(float value);
     bool isToggle() const noexcept { return toggle_; }
+    bool isCompact() const noexcept;
     juce::Rectangle<float> rowBounds(int row) const;
 
     juce::Colour led_;

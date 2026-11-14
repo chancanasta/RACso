@@ -14,6 +14,7 @@ add_executable(racso_tests
     test_fx.cpp
     test_patch.cpp
     test_ui_layout.cpp
+    test_ui_binding.cpp
     test_ui_snapshot.cpp)
 
 target_link_libraries(racso_tests PRIVATE racso_dsp racso_plugin_core racso_ui Catch2::Catch2WithMain)

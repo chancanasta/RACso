@@ -10,7 +10,10 @@ set(RACSO_JUCE_MODULES
     juce_gui_basics
     juce_gui_extra
     juce_audio_basics
-    juce_audio_processors)
+    juce_audio_formats
+    juce_audio_processors
+    juce_audio_devices
+    juce_audio_utils)
 
 add_library(racso_juce STATIC racso_juce.cpp)
 target_compile_features(racso_juce PUBLIC cxx_std_20)

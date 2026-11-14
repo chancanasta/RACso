@@ -18,6 +18,7 @@ enum class SectionId
     ModMatrix,
     Fx,
     Macros,
+    Master,
     Keyboard
 };
 
@@ -25,7 +26,7 @@ enum class SectionId
 //   end cheeks | header (wordmark, LCD, buttons)                               | end cheeks
 //              | OSC 1 | OSC 2 | MIX | FILTER | ENVELOPES                      |
 //              | LFO 1/2 | ARP / CHORD | VOICE / GLIDE | MOD MATRIX | FX       |
-//              | MACROS                                                         |
+//              | MACROS                                      | MASTER           |
 //              | wheels + keyboard                                              |
 struct PanelLayout
 {
@@ -46,5 +47,6 @@ struct PanelLayout
 inline constexpr SectionId kFramedSections[] = { SectionId::Osc1,      SectionId::Osc2,     SectionId::Mix,
                                                  SectionId::Filter,    SectionId::Envelopes, SectionId::Lfo,
                                                  SectionId::ArpChord,  SectionId::VoiceGlide, SectionId::ModMatrix,
-                                                 SectionId::Fx,        SectionId::Macros,   SectionId::Keyboard };
+                                                 SectionId::Fx,        SectionId::Macros,   SectionId::Master,
+                                                 SectionId::Keyboard };
 } // namespace racso

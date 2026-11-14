@@ -40,6 +40,12 @@ void Lcd::revertNow()
 
 void Lcd::timerCallback() { revertNow(); }
 
+void Lcd::mouseUp(const juce::MouseEvent& e)
+{
+    if (onClick && !e.mods.isPopupMenu() && getLocalBounds().contains(e.getPosition()))
+        onClick();
+}
+
 juce::String Lcd::line(int row) const
 {
     if (showingValue_)

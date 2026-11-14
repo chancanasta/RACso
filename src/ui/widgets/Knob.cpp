@@ -68,7 +68,11 @@ void Knob::paint(juce::Graphics& g)
     juce::Slider::paint(g); // knob body via RacsoLookAndFeel::drawRotarySlider
 
     const auto labelArea = getLocalBounds().removeFromBottom(kLabelHeight).toFloat();
-    g.setFont(theme::ui(11.5f).withExtraKerningFactor(0.06f));
+    auto font = theme::ui(11.5f).withExtraKerningFactor(0.06f);
+    const float textW = juce::GlyphArrangement::getStringWidth(font, label_);
+    if (textW > labelArea.getWidth() - 2.0f && textW > 0.0f) // shrink long labels to fit narrow knobs
+        font = font.withHeight(juce::jmax(8.5f, 11.5f * (labelArea.getWidth() - 2.0f) / textW));
+    g.setFont(font);
     g.setColour(isEnabled() ? theme::textMain : theme::textDim);
     g.drawText(label_, labelArea, juce::Justification::centred, false);
 }

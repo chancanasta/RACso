@@ -76,10 +76,17 @@ void Switch::select(int index)
         onTouch(touchName_.isNotEmpty() ? touchName_ : label_, positions_[index_]);
 }
 
+bool Switch::isCompact() const noexcept
+{
+    return isToggle() && static_cast<float>(getHeight()) < kTitleH + kRowH;
+}
+
 juce::Rectangle<float> Switch::rowBounds(int row) const
 {
     const auto b = getLocalBounds().toFloat().withTrimmedTop(kTitleH);
-    return { b.getX(), b.getY() + kRowH * static_cast<float>(row), b.getWidth(), kRowH };
+    // Rows shrink (down to 11 px) when the switch is given less height than 15 px per position.
+    const float rowH = juce::jlimit(11.0f, kRowH, b.getHeight() / static_cast<float>(juce::jmax(1, positions_.size())));
+    return { b.getX(), b.getY() + rowH * static_cast<float>(row), b.getWidth(), rowH };
 }
 
 void Switch::mouseDown(const juce::MouseEvent& e)
@@ -104,8 +111,11 @@ void Switch::paint(juce::Graphics& g)
 {
     const auto b = getLocalBounds().toFloat();
     g.setFont(theme::ui(11.5f).withExtraKerningFactor(0.06f));
-    g.setColour(theme::textMain);
-    g.drawText(label_, b.withHeight(kTitleH), juce::Justification::centredLeft, false);
+    if (!isCompact())
+    {
+        g.setColour(theme::textMain);
+        g.drawText(label_, b.withHeight(kTitleH), juce::Justification::centredLeft, false);
+    }
 
     const auto drawLed = [&](juce::Rectangle<float> row, bool on)
     {
@@ -126,6 +136,16 @@ void Switch::paint(juce::Graphics& g)
         g.setColour(juce::Colours::black.withAlpha(0.7f));
         g.drawEllipse(ledBounds, 0.8f);
     };
+
+    if (isCompact()) // single row: LED + label, the whole switch toggles
+    {
+        const auto row = getLocalBounds().toFloat();
+        drawLed(row, index_ == 1);
+        g.setFont(theme::ui(10.5f).withExtraKerningFactor(0.06f));
+        g.setColour(index_ == 1 ? theme::textMain : theme::textDim);
+        g.drawText(label_, row.withTrimmedLeft(14.0f), juce::Justification::centredLeft, false);
+        return;
+    }
 
     if (isToggle())
     {

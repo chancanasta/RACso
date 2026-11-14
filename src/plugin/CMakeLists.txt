@@ -40,14 +40,14 @@ target_compile_features(racso_plugin_core PUBLIC cxx_std_20)
 target_link_libraries(racso_plugin_core
     PUBLIC racso_dsp
     PRIVATE RacsoPresets)
-# RacsoProcessor::createEditor() is defined next to the editor in racso_ui (src/ui/CMakeLists.txt),
-# so every consumer of the processor also needs racso_ui on its link line. racso_ui links
-# racso_plugin_core in turn; CMake permits this cycle between static libraries.
-target_link_libraries(racso_plugin_core INTERFACE racso_ui)
+# racso_plugin_core never depends on racso_ui: RacsoProcessor::createEditor() calls an installable
+# factory (RacsoProcessor::editorFactory) that the plugin entry point and the UI tests set, so the
+# dependency runs one way only (racso_ui -> racso_plugin_core).
 racso_apply_flags(racso_plugin_core)
 
 # ---------------------------------------------------------------------------------------------
-# The plugin: a thin wrapper providing createPluginFilter(). The editor lives in racso_ui.
+# The plugin: a thin wrapper providing createPluginFilter() and installing the RacsoEditor factory.
+# The editor lives in racso_ui.
 set(RACSO_PLUGIN_SOURCES
     PluginEntry.cpp)
 

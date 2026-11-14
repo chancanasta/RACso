@@ -33,7 +33,7 @@ struct TempDir
 constexpr SectionId kAllSections[] = { SectionId::Header,    SectionId::Osc1,       SectionId::Osc2,      SectionId::Mix,
                                        SectionId::Filter,    SectionId::Envelopes,  SectionId::Lfo,       SectionId::ArpChord,
                                        SectionId::VoiceGlide, SectionId::ModMatrix, SectionId::Fx,        SectionId::Macros,
-                                       SectionId::Keyboard };
+                                       SectionId::Master,    SectionId::Keyboard };
 
 juce::MouseEvent mouseEventFor(juce::Component& c, juce::ModifierKeys mods, int clicks)
 {
@@ -280,7 +280,30 @@ TEST_CASE("processor creates the RACso editor", "[ui]")
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
     TempDir tmp;
+    const auto settingsFile = tmp.dir.getChildFile("settings.xml");
+    {
+        Settings s(settingsFile);
+        s.set("uiScale", 1.25);
+        s.save();
+    }
     RacsoProcessor proc(tmp.dir);
-    std::unique_ptr<juce::AudioProcessorEditor> ed(proc.createEditor());
-    CHECK(dynamic_cast<RacsoEditor*>(ed.get()) != nullptr);
+
+    // Without an installed factory the core library falls back to JUCE's generic editor.
+    RacsoProcessor::editorFactory = nullptr;
+    {
+        std::unique_ptr<juce::AudioProcessorEditor> ed(proc.createEditor());
+        CHECK(dynamic_cast<juce::GenericAudioProcessorEditor*>(ed.get()) != nullptr);
+    }
+
+    // The plugin entry point installs the RACso editor factory; here it reads a temp settings file
+    // (never the user's %APPDATA% settings).
+    RacsoProcessor::editorFactory = [settingsFile](RacsoProcessor& p) -> juce::AudioProcessorEditor*
+    { return new RacsoEditor(p, settingsFile); };
+    {
+        std::unique_ptr<juce::AudioProcessorEditor> ed(proc.createEditor());
+        auto* racso = dynamic_cast<RacsoEditor*>(ed.get());
+        REQUIRE(racso != nullptr);
+        CHECK(racso->getWidth() == 1500); // the injected settings' uiScale
+    }
+    RacsoProcessor::editorFactory = nullptr;
 }

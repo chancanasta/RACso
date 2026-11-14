@@ -181,7 +181,7 @@ juce::Font RacsoLookAndFeel::getPopupMenuFont() { return theme::ui(15.0f); }
 // Panel chrome
 
 void RacsoLookAndFeel::drawSectionFrame(juce::Graphics& g, juce::Rectangle<float> b, const juce::String& title,
-                                        juce::Colour accent)
+                                        juce::Colour accent, float ruleRight)
 {
     constexpr float corner = 6.0f;
     constexpr float strip = 3.0f;
@@ -216,8 +216,13 @@ void RacsoLookAndFeel::drawSectionFrame(juce::Graphics& g, juce::Rectangle<float
         const float textY = b.getY() + strip + 2.0f;
         const float textW = juce::GlyphArrangement::getStringWidth(font, title);
         g.drawText(title, juce::Rectangle<float>(textX, textY, textW + 4.0f, 16.0f), juce::Justification::centredLeft, false);
-        g.setColour(accent.withAlpha(0.35f));
-        g.fillRect(juce::Rectangle<float>(textX + textW + 10.0f, textY + 7.5f, b.getRight() - 10.0f - (textX + textW + 10.0f), 1.0f));
+        const float ruleX = textX + textW + 10.0f;
+        const float ruleEnd = ruleRight >= 0.0f ? ruleRight : b.getRight() - 10.0f;
+        if (ruleEnd > ruleX)
+        {
+            g.setColour(accent.withAlpha(0.35f));
+            g.fillRect(juce::Rectangle<float>(ruleX, textY + 7.5f, ruleEnd - ruleX, 1.0f));
+        }
     }
 }
 

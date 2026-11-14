@@ -1,6 +1,6 @@
 // Hidden test (not run by ctest): renders the editor headless and writes PNGs for visual review.
 //   build/tests/Debug/racso_tests.exe "[.ui-snapshot]"
-// Output: docs/superpowers/checks/ui-task13-100.png and ui-task13-200.png
+// Output: docs/superpowers/checks/ui-task14-100.png and ui-task14-150.png
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -25,7 +25,7 @@ void writePng(const juce::Image& image, const juce::File& file)
 }
 } // namespace
 
-TEST_CASE("editor snapshot at 100% and 200%", "[.ui-snapshot]")
+TEST_CASE("editor snapshot at 100% and 150%", "[.ui-snapshot]")
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
     const auto tmp = juce::File::createTempFile("racso_snapshot");
@@ -37,13 +37,13 @@ TEST_CASE("editor snapshot at 100% and 200%", "[.ui-snapshot]")
         RacsoEditor editor(proc, tmp.getChildFile("settings.xml"));
         const auto outDir = juce::File(RACSO_SOURCE_DIR).getChildFile("docs/superpowers/checks");
 
-        for (const float scale : { 1.0f, 2.0f })
+        for (const float scale : { 1.0f, 1.5f })
         {
             editor.setUiScale(scale);
             REQUIRE(editor.getWidth() == juce::roundToInt(PanelLayout::refW * scale));
             const auto image = editor.createComponentSnapshot(editor.getLocalBounds(), true, 1.0f);
             REQUIRE(image.getWidth() == editor.getWidth());
-            writePng(image, outDir.getChildFile("ui-task13-" + juce::String(juce::roundToInt(scale * 100)) + ".png"));
+            writePng(image, outDir.getChildFile("ui-task14-" + juce::String(juce::roundToInt(scale * 100)) + ".png"));
         }
     }
     tmp.deleteRecursively();

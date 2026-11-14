@@ -4,68 +4,57 @@
 #include "plugin/PluginProcessor.h"
 #include "ui/PanelLayout.h"
 #include "ui/Theme.h"
+#include "ui/sections/ArpSection.h"
+#include "ui/sections/EnvSection.h"
+#include "ui/sections/FilterSection.h"
+#include "ui/sections/FxSection.h"
+#include "ui/sections/HeaderBar.h"
+#include "ui/sections/KeyboardStrip.h"
+#include "ui/sections/LfoSection.h"
+#include "ui/sections/MacroSection.h"
+#include "ui/sections/MasterSection.h"
+#include "ui/sections/MixSection.h"
+#include "ui/sections/ModSection.h"
+#include "ui/sections/OscSection.h"
+#include "ui/sections/VoiceSection.h"
 
 namespace racso
 {
-
-juce::AudioProcessorEditor* RacsoProcessor::createEditor() { return new RacsoEditor(*this); }
-
-// ---------------------------------------------------------------------------------------------
-// Header button: dark rounded key with a text caption or a vector arrow.
-class RacsoEditor::HeaderButton final : public juce::Button
-{
-public:
-    enum class Glyph { Text, Prev, Next };
-
-    HeaderButton(const juce::String& name, Glyph glyph) : juce::Button(name), glyph_(glyph)
-    {
-        setButtonText(name);
-        setTitle(name);
-    }
-
-    void paintButton(juce::Graphics& g, bool highlighted, bool down) override
-    {
-        auto& lnf = getLookAndFeel();
-        lnf.drawButtonBackground(g, *this, findColour(juce::TextButton::buttonColourId), highlighted, down);
-
-        const auto b = getLocalBounds().toFloat().translated(0.0f, down ? 1.0f : 0.0f);
-        g.setColour(theme::textMain);
-        if (glyph_ == Glyph::Text)
-        {
-            g.setFont(theme::ui(13.0f).withExtraKerningFactor(0.1f));
-            g.drawText(getButtonText(), b, juce::Justification::centred, false);
-            return;
-        }
-
-        const auto c = b.getCentre();
-        const float s = b.getHeight() * 0.2f;
-        juce::Path tri;
-        if (glyph_ == Glyph::Prev)
-            tri.addTriangle(c.x - s, c.y, c.x + s * 0.8f, c.y - s, c.x + s * 0.8f, c.y + s);
-        else
-            tri.addTriangle(c.x + s, c.y, c.x - s * 0.8f, c.y - s, c.x - s * 0.8f, c.y + s);
-        g.fillPath(tri);
-    }
-
-private:
-    Glyph glyph_;
-};
 
 // ---------------------------------------------------------------------------------------------
 // The panel at reference size (PanelLayout::refW x refH); the editor scales it as a whole.
 class RacsoEditor::Panel final : public juce::Component
 {
 public:
-    Panel()
-        : prev("Previous", HeaderButton::Glyph::Prev),
-          next("Next", HeaderButton::Glyph::Next),
-          save("SAVE", HeaderButton::Glyph::Text),
-          menu("MENU", HeaderButton::Glyph::Text)
+    Panel(RacsoProcessor& proc, UiContext& ctx)
+        : header(proc.presets()),
+          osc1(ctx, proc.waveBank(), 1),
+          osc2(ctx, proc.waveBank(), 2),
+          mix(ctx),
+          filter(ctx),
+          env(ctx),
+          lfo(ctx),
+          arp(ctx, proc.chordMemory()),
+          voice(ctx),
+          mod(ctx),
+          fx(ctx),
+          macros(ctx),
+          master(ctx),
+          keyboard(proc)
     {
         setOpaque(true);
-        for (auto* c : std::initializer_list<juce::Component*> { &lcd, &prev, &next, &save, &menu })
-            addAndMakeVisible(c);
-        layoutHeader();
+        const std::pair<juce::Component*, SectionId> placed[] = {
+            { &header, SectionId::Header }, { &osc1, SectionId::Osc1 },         { &osc2, SectionId::Osc2 },
+            { &mix, SectionId::Mix },       { &filter, SectionId::Filter },     { &env, SectionId::Envelopes },
+            { &lfo, SectionId::Lfo },       { &arp, SectionId::ArpChord },      { &voice, SectionId::VoiceGlide },
+            { &mod, SectionId::ModMatrix }, { &fx, SectionId::Fx },             { &macros, SectionId::Macros },
+            { &master, SectionId::Master }, { &keyboard, SectionId::Keyboard },
+        };
+        for (auto [component, id] : placed)
+        {
+            addAndMakeVisible(*component);
+            component->setBounds(PanelLayout::section(id));
+        }
     }
 
     void paint(juce::Graphics& g) override
@@ -81,66 +70,25 @@ public:
         RacsoLookAndFeel::drawCheek(g, all.withWidth(cw), true);
         RacsoLookAndFeel::drawCheek(g, all.withLeft(all.getRight() - cw), false);
 
-        paintHeader(g);
-        for (auto id : kFramedSections)
-            RacsoLookAndFeel::drawSectionFrame(g, PanelLayout::section(id).toFloat(), PanelLayout::title(id), PanelLayout::accent(id));
-    }
-
-    Lcd lcd;
-    HeaderButton prev, next, save, menu;
-    std::vector<std::unique_ptr<Knob>> knobs;
-    std::vector<std::unique_ptr<Switch>> switches;
-    std::vector<std::unique_ptr<Wheel>> wheels;
-
-private:
-    static constexpr float kWordmarkW = 150.0f;
-
-    void layoutHeader()
-    {
-        const auto h = PanelLayout::section(SectionId::Header);
-        lcd.setBounds(h.getX() + static_cast<int>(kWordmarkW) + 14, h.getY() + 5, 340, h.getHeight() - 10);
-
-        constexpr int bh = 28, gapX = 6;
-        const int by = h.getCentreY() - bh / 2;
-        int x = h.getRight();
-        for (auto [button, w] : { std::pair { &menu, 68 }, std::pair { &save, 64 }, std::pair { &next, 34 }, std::pair { &prev, 34 } })
-        {
-            x -= w;
-            button->setBounds(x, by, w, bh);
-            x -= gapX;
-        }
-    }
-
-    void paintHeader(juce::Graphics& g)
-    {
-        const auto h = PanelLayout::section(SectionId::Header).toFloat();
-
-        // Wordmark: Righteous, brushed-silver fill over a soft shadow.
-        const auto font = theme::wordmark(44.0f);
-        const auto area = h.withWidth(kWordmarkW).withTrimmedLeft(2.0f);
-        g.setFont(font);
-        g.setColour(juce::Colours::black.withAlpha(0.7f));
-        g.drawText("RACso", area.translated(1.0f, 2.0f), juce::Justification::centredLeft, false);
-        juce::ColourGradient silver(juce::Colour(0xfff2f3f5), 0.0f, area.getY() + 8.0f, juce::Colour(0xff9ba1a8), 0.0f,
-                                    area.getBottom() - 8.0f, false);
-        g.setGradientFill(silver);
-        g.drawText("RACso", area, juce::Justification::centredLeft, false);
-
-        // Caption between the LCD and the buttons.
-        const float captionX = static_cast<float>(lcd.getRight()) + 18.0f;
-        const float captionR = static_cast<float>(prev.getX()) - 18.0f;
-        if (captionR > captionX)
-        {
-            g.setFont(theme::ui(11.0f).withExtraKerningFactor(0.25f));
-            g.setColour(theme::textDim);
-            g.drawText("POLYPHONIC SYNTHESIZER", juce::Rectangle<float>(captionX, h.getY(), captionR - captionX, h.getHeight()),
-                       juce::Justification::centredRight, false);
-        }
-
         // Hairline under the header.
+        const auto h = PanelLayout::section(SectionId::Header).toFloat();
         g.setColour(juce::Colours::white.withAlpha(0.06f));
         g.fillRect(juce::Rectangle<float>(h.getX(), h.getBottom() + 3.0f, h.getWidth(), 1.0f));
     }
+
+    HeaderBar header;
+    OscSection osc1, osc2;
+    MixSection mix;
+    FilterSection filter;
+    EnvSection env;
+    LfoSection lfo;
+    ArpSection arp;
+    VoiceSection voice;
+    ModSection mod;
+    FxSection fx;
+    MacroSection macros;
+    MasterSection master;
+    KeyboardStrip keyboard;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -150,16 +98,45 @@ RacsoEditor::RacsoEditor(RacsoProcessor& processor, juce::File settingsFileOverr
 {
     setLookAndFeel(&lnf_);
 
-    content_ = std::make_unique<Panel>();
+    UiContext ctx { proc_.apvts, [this](const juce::String& id, juce::Component& c) { registerControl(id, c); },
+                    [this](const juce::String& name, const juce::String& value)
+                    {
+                        if (content_ != nullptr)
+                            content_->header.lcd().showValue(name, value);
+                    } };
+    content_ = std::make_unique<Panel>(proc_, ctx);
     content_->setBounds(0, 0, PanelLayout::refW, PanelLayout::refH);
     addAndMakeVisible(*content_);
 
-    auto& presets = proc_.presets();
-    content_->lcd.showPatch(presets.currentName(), presets.current(), presets.currentCategory());
-    content_->menu.onClick = [this] { showMainMenu(); };
-    // ◄ ► and SAVE are wired to the preset manager with the full panel (Task 14).
-
-    addDemoControls();
+    // Header and hooks for the editors of later tasks.
+    auto& panel = *content_;
+    panel.header.onMenu = [this] { showMainMenu(); };
+    panel.header.onSave = [this] { savePreset(); };
+    panel.header.onLcdClicked = [this]
+    {
+        if (onLcdClicked)
+            onLcdClicked();
+    };
+    for (auto* osc : { &panel.osc1, &panel.osc2 })
+        osc->onWaveDisplayClicked = [this, n = osc == &panel.osc1 ? 1 : 2]
+        {
+            if (onWaveDisplayClicked)
+                onWaveDisplayClicked(n);
+        };
+    const auto modClicked = [this]
+    {
+        if (onModMatrixClicked)
+            onModMatrixClicked();
+    };
+    panel.mod.onClicked = modClicked;
+    panel.mod.onTitleClicked = modClicked;
+    const auto macroClicked = [this]
+    {
+        if (onMacroPanelClicked)
+            onMacroPanelClicked();
+    };
+    panel.macros.onTitleClicked = macroClicked;
+    panel.macros.onSummaryClicked = macroClicked;
 
     constrainer_.setFixedAspectRatio(static_cast<double>(PanelLayout::refW) / PanelLayout::refH);
     constrainer_.setSizeLimits(kMinW, kMinH, kMaxW, kMaxH);
@@ -169,13 +146,39 @@ RacsoEditor::RacsoEditor(RacsoProcessor& processor, juce::File settingsFileOverr
     const double saved = settings_.get("uiScale", 1.0);
     const float scale = juce::jlimit(static_cast<float>(kMinW) / PanelLayout::refW, static_cast<float>(kMaxW) / PanelLayout::refW,
                                      std::isfinite(saved) ? static_cast<float>(saved) : 1.0f);
+    savedScale_ = scale;
     setSize(juce::roundToInt(PanelLayout::refW * scale), juce::roundToInt(PanelLayout::refH * scale));
 }
 
 RacsoEditor::~RacsoEditor()
 {
+    if (isTimerRunning()) // a drag-resize is waiting for its debounced save
+        saveScale(pendingScale_);
+    stopTimer();
+    saveDialog_.reset();
+    setConstrainer(nullptr); // the constrainer is a member: detach it before members die
     content_.reset();
     setLookAndFeel(nullptr);
+}
+
+HeaderBar& RacsoEditor::header() noexcept { return content_->header; }
+KeyboardStrip& RacsoEditor::keyboard() noexcept { return content_->keyboard; }
+juce::Component& RacsoEditor::panel() noexcept { return *content_; }
+
+void RacsoEditor::registerControl(const juce::String& paramId, juce::Component& control)
+{
+    jassert(proc_.apvts.getParameter(paramId) != nullptr); // unknown parameter ID
+    if (!controlsById_.emplace(paramId, &control).second)
+    {
+        jassertfalse; // two controls for one parameter
+        ++duplicateRegistrations_;
+    }
+}
+
+void RacsoEditor::paint(juce::Graphics& g)
+{
+    // Visible only around the panel when a host imposes a size off the 12:7 aspect.
+    g.fillAll(theme::face);
 }
 
 void RacsoEditor::resized()
@@ -188,12 +191,35 @@ void RacsoEditor::resized()
     const float dy = (static_cast<float>(getHeight()) - PanelLayout::refH * s) * 0.5f;
     content_->setTransform(juce::AffineTransform::scale(s).translated(dx, dy));
     contentScale_ = s;
+
+    // Remember a drag-resize, but only once the user has stopped dragging (never per resized()).
+    if (std::abs(s - savedScale_) > 0.002f)
+    {
+        pendingScale_ = s;
+        startTimer(kScaleSaveDelayMs); // restarts on every resize
+    }
+    else
+    {
+        stopTimer();
+    }
+}
+
+void RacsoEditor::timerCallback()
+{
+    stopTimer();
+    saveScale(pendingScale_);
+}
+
+void RacsoEditor::saveScale(float scale)
+{
+    settings_.set("uiScale", static_cast<double>(scale));
+    settings_.save();
+    savedScale_ = scale;
 }
 
 void RacsoEditor::setUiScale(float scale)
 {
-    settings_.set("uiScale", static_cast<double>(scale));
-    settings_.save();
+    saveScale(scale);
     setSize(juce::roundToInt(PanelLayout::refW * scale), juce::roundToInt(PanelLayout::refH * scale));
 }
 
@@ -215,81 +241,50 @@ void RacsoEditor::showMainMenu()
     menu.setLookAndFeel(&lnf_);
     menu.addSectionHeader("RACso");
     menu.addSubMenu("UI Size", sizes);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&content_->menu));
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&content_->header.menuButton()));
 }
 
-// Sample controls so the look can be judged; Task 14 replaces them with the full sections.
-void RacsoEditor::addDemoControls()
+void RacsoEditor::savePreset()
 {
-    auto& panel = *content_;
-    auto& apvts = proc_.apvts;
-    const auto toLcd = [this](const juce::String& name, const juce::String& value) { content_->lcd.showValue(name, value); };
-
-    constexpr int kw = 56, kh = 56 + Knob::kLabelHeight, step = kw + 6;
-    const auto addKnob = [&](SectionId id, int slot, const juce::String& paramId, const juce::String& label)
+    auto& presets = proc_.presets();
+    const int index = presets.current();
+    if (index >= 0 && index < presets.size() && !presets.at(index).factory)
     {
-        const auto r = PanelLayout::section(id);
-        auto knob = std::make_unique<Knob>(PanelLayout::accent(id), label);
-        knob->attach(apvts, paramId);
-        knob->onTouch = toLcd;
-        knob->setBounds(r.getX() + 12 + slot * step, r.getY() + 30, kw, kh);
-        panel.addAndMakeVisible(*knob);
-        panel.knobs.push_back(std::move(knob));
-        return panel.knobs.back().get();
-    };
-    const auto addSwitch = [&](SectionId id, int x, const juce::String& paramId, const juce::String& label)
-    {
-        const auto r = PanelLayout::section(id);
-        auto sw = std::make_unique<Switch>(PanelLayout::accent(id), label);
-        sw->attach(apvts, paramId);
-        sw->onTouch = toLcd;
-        sw->setBounds(r.getX() + x, r.getY() + 30, 64, 15 + 15 * sw->numPositions());
-        panel.addAndMakeVisible(*sw);
-        panel.switches.push_back(std::move(sw));
-    };
-
-    addKnob(SectionId::Osc1, 0, pid::osc1Shape, "SHAPE");
-    addKnob(SectionId::Osc1, 1, pid::osc1Pw, "PW");
-    addKnob(SectionId::Osc2, 0, pid::osc2Shape, "SHAPE");
-    addKnob(SectionId::Osc2, 1, pid::osc2Fine, "FINE");
-    addKnob(SectionId::Mix, 0, pid::mixBalance, "BALANCE");
-    auto* cutoff = addKnob(SectionId::Filter, 0, pid::fltCutoff, "CUTOFF");
-    cutoff->setModulationAmount(0.2f); // demonstrates the modulation ring
-    addKnob(SectionId::Filter, 1, pid::fltRes, "RES");
-    addSwitch(SectionId::Filter, 12 + 2 * step + 8, pid::fltMode, "MODE");
-    addKnob(SectionId::Envelopes, 0, pid::aenvAttack, "ATTACK");
-    addKnob(SectionId::Envelopes, 1, pid::aenvDecay, "DECAY");
-    addKnob(SectionId::Envelopes, 2, pid::aenvSustain, "SUSTAIN");
-    addKnob(SectionId::Envelopes, 3, pid::aenvRelease, "RELEASE");
-    addKnob(SectionId::Lfo, 0, pid::lfo(1, "rate"), "RATE");
-    addKnob(SectionId::ArpChord, 0, pid::arpGate, "GATE");
-    addKnob(SectionId::VoiceGlide, 0, pid::glideTime, "GLIDE");
-    addKnob(SectionId::Fx, 0, pid::reverbMix, "REVERB");
-    addSwitch(SectionId::Fx, 12 + step + 8, pid::reverbOn, "REVERB");
-
-    // Macros: four knobs in a row after the section label.
-    const auto macros = PanelLayout::section(SectionId::Macros);
-    for (int m = 1; m <= 4; ++m)
-    {
-        auto knob = std::make_unique<Knob>(theme::neutral, "MACRO " + juce::String(m));
-        knob->attach(apvts, pid::macro(m));
-        knob->onTouch = toLcd;
-        knob->setBounds(macros.getX() + 120 + (m - 1) * 84, macros.getY() + 6, 64, 50 + Knob::kLabelHeight);
-        panel.addAndMakeVisible(*knob);
-        panel.knobs.push_back(std::move(knob));
+        const auto info = presets.at(index); // copy: saveUser() rescans the list
+        const bool ok = presets.saveUser(info.name, info.category);
+        content_->header.refreshPatch(true);
+        content_->header.lcd().showValue(ok ? "Saved" : "Save failed", info.name);
+        return;
     }
+    showSaveAsDialog();
+}
 
-    // Pitch and mod wheels at the left of the keyboard strip (the keys arrive in Task 14).
-    const auto keys = PanelLayout::section(SectionId::Keyboard);
-    int wx = keys.getX() + 14;
-    for (auto kind : { Wheel::Kind::Pitch, Wheel::Kind::Mod })
-    {
-        auto wheel = std::make_unique<Wheel>(kind);
-        wheel->setBounds(wx, keys.getY() + 28, 24, keys.getHeight() - 38);
-        panel.addAndMakeVisible(*wheel);
-        panel.wheels.push_back(std::move(wheel));
-        wx += 34;
-    }
+void RacsoEditor::showSaveAsDialog()
+{
+    auto& presets = proc_.presets();
+    const auto category = presets.currentCategory();
+    saveDialog_ = std::make_unique<juce::AlertWindow>("Save Preset", "Save the current sound as a user preset.",
+                                                      juce::MessageBoxIconType::NoIcon, this);
+    saveDialog_->setLookAndFeel(&lnf_);
+    saveDialog_->addTextEditor("name", presets.currentName().isNotEmpty() ? presets.currentName() : juce::String("New Preset"), "Name");
+    saveDialog_->addTextEditor("category", category.isNotEmpty() && category != "Factory" ? category : juce::String("User"), "Category");
+    saveDialog_->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    saveDialog_->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    saveDialog_->enterModalState(true, juce::ModalCallbackFunction::create(
+                                           [safe = juce::Component::SafePointer<RacsoEditor>(this)](int result)
+                                           {
+                                               if (safe == nullptr || safe->saveDialog_ == nullptr)
+                                                   return;
+                                               const auto name = safe->saveDialog_->getTextEditorContents("name").trim();
+                                               const auto cat = safe->saveDialog_->getTextEditorContents("category").trim();
+                                               safe->saveDialog_.reset();
+                                               if (result != 1 || name.isEmpty())
+                                                   return;
+                                               const bool ok = safe->proc_.presets().saveUser(name, cat.isNotEmpty() ? cat : "User");
+                                               safe->content_->header.refreshPatch(true);
+                                               safe->content_->header.lcd().showValue(ok ? "Saved" : "Save failed", name);
+                                           }),
+                                 false);
 }
 
 } // namespace racso

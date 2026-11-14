@@ -22,8 +22,9 @@ public:
     juce::Font getPopupMenuFont() override;
 
     // Shared drawing helpers (also used by the editor for the panel chrome).
+    // ruleRight: where the hairline after the title ends (< 0: the frame's right inset).
     static void drawSectionFrame(juce::Graphics&, juce::Rectangle<float> bounds, const juce::String& title,
-                                 juce::Colour accent);
+                                 juce::Colour accent, float ruleRight = -1.0f);
     static void drawCheek(juce::Graphics&, juce::Rectangle<float> bounds, bool leftSide);
 };
 } // namespace racso
