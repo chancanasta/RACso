@@ -3,7 +3,9 @@ add_executable(racso_tests
     test_params.cpp
     test_wavetable.cpp
     test_oscillator.cpp
-    test_filter.cpp)
+    test_filter.cpp
+    test_envelope.cpp
+    test_lfo.cpp)
 
 target_link_libraries(racso_tests PRIVATE racso_dsp Catch2::Catch2WithMain)
 racso_apply_flags(racso_tests)

@@ -1,9 +1,13 @@
 add_library(racso_dsp STATIC
     DualFilter.cpp
     DualFilter.h
+    Envelope.cpp
+    Envelope.h
     Engine.cpp
     Engine.h
     Choices.h
+    Lfo.cpp
+    Lfo.h
     Noise.h
     Oscillator.cpp
     Oscillator.h
