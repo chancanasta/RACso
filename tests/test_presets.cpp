@@ -118,5 +118,46 @@ TEST_CASE("every factory preset renders cleanly", "[presets]")
         CHECK(std::abs(st.dcR) < 0.01);
         CHECK(st.peakDb() < 0.0f);
         CHECK(st.peakDb() > -30.0f);
+        // The output peak can never reach 0 dBFS (the limiter's knee is asymptotic to -0.1 dBFS), so
+        // the level gate is on the signal before the limiter: it must stay idle (<= -1 dBFS) and the
+        // preset must not be near-silent.
+        CHECK_FALSE(st.limiterEngaged());
+        CHECK(st.preLimiterPeakDb() > -30.0f);
+    }
+}
+
+TEST_CASE("hard sync at non-octave ratios leaves no DC at the output", "[presets][dc]")
+{
+    // Osc 2 saw synced to osc 1 at a non-integer ratio restarts mid-cycle and leaves truncated,
+    // non-zero-mean cycles; the engine's DC blocker on the voice sum must remove the offset.
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    for (const int semi : { 3, 5, 7 })
+    {
+        RacsoProcessor proc(tmp.dir);
+        REQUIRE(proc.presets().load(proc.presets().indexOf("Init")));
+        const auto set = [&](const juce::String& id, float v)
+        {
+            auto* p = proc.apvts.getParameter(id);
+            REQUIRE(p != nullptr);
+            p->setValueNotifyingHost(p->convertTo0to1(v));
+        };
+        set("osc2.wave", 0.0f); // saw
+        set("osc2.sync", 1.0f);
+        set("osc2.semi", static_cast<float>(semi));
+        set("osc2.fine", 0.0f);
+        set("mix.balance", 1.0f); // osc 2 only
+        set("chorus.on", 0.0f);
+
+        RenderOptions opts;
+        opts.notes = { 60 };
+        opts.seconds = 3.0;
+        opts.holdFraction = 1.0;
+        const auto st = renderNotes(proc, opts);
+        INFO("osc2.semi " << semi << ": DC " << st.dcL << " / " << st.dcR << ", peak " << st.peakDb() << " dBFS");
+        CHECK(st.peakDb() > -30.0f); // it does sound
+        CHECK(std::abs(st.dcL) < 0.002);
+        CHECK(std::abs(st.dcR) < 0.002);
+        CHECK(st.clean()); // racso_render's pass rule
     }
 }

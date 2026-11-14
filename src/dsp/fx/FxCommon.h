@@ -25,6 +25,42 @@ inline float onePoleCoefPerStep(double sampleRate, double tauSeconds, int steps)
     return static_cast<float>(1.0 - std::exp(-static_cast<double>(steps) / (tauSeconds * sampleRate)));
 }
 
+// First-order DC blocker (one-pole / one-zero high-pass): y[n] = x[n] - x[n-1] + R * y[n-1],
+// R = exp(-2 pi fc / fs). At fc = 5 Hz the response is -3 dB at 5 Hz, about -0.26 dB at 20 Hz and
+// under -0.04 dB from 60 Hz up, so bass fundamentals are untouched while DC (e.g. the truncated
+// cycles of a hard-synced oscillator) decays with a ~32 ms time constant.
+struct DcBlocker
+{
+    float r = 0.99935f;
+    float x1 = 0.0f, y1 = 0.0f;
+
+    void prepare(double sampleRate, double cutoffHz = 5.0) noexcept
+    {
+        r = static_cast<float>(std::exp(-2.0 * 3.14159265358979323846 * cutoffHz / sampleRate));
+        reset();
+    }
+    void reset() noexcept { x1 = y1 = 0.0f; }
+
+    // Silence stays exact: once the input has been all zeros for a whole call and the decaying
+    // state is below -120 dBFS, the state snaps to 0, so the output becomes exactly 0 again (no
+    // endless exponential tail after the voices stop).
+    void process(float* x, int n) noexcept
+    {
+        float px = x1, py = y1;
+        bool silent = true;
+        for (int i = 0; i < n; ++i)
+        {
+            silent = silent && x[i] == 0.0f;
+            const float y = x[i] - px + r * py;
+            px = x[i];
+            py = y;
+            x[i] = y;
+        }
+        x1 = px;
+        y1 = (silent && std::abs(py) < 1.0e-6f) ? 0.0f : flushTiny(py);
+    }
+};
+
 // Cubic Hermite (Catmull-Rom) interpolation between y1 (t = 0) and y2 (t = 1).
 inline float hermite(float y0, float y1, float y2, float y3, float t) noexcept
 {

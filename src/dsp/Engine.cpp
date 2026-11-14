@@ -55,6 +55,8 @@ void Engine::prepare(double sampleRate, int maxBlock)
     delay_.prepare(sampleRate, maxBlock);
     reverb_.prepare(sampleRate, maxBlock);
     duckEnv_.prepare(sampleRate);
+    for (auto& b : dcBlock_)
+        b.prepare(sampleRate, 5.0);
     resetSmoothers();
     arp_.prepare(sampleRate);
     arp_.reset();
@@ -317,7 +319,9 @@ void Engine::renderSubBlock(float* outL, float* outR, int n, const ParamSnapshot
     if (done < n)
         vm_->render(l + done, r + done, n - done, vp_, globalLfoVal_);
 
-    // Effects on the stereo sum; the ducker follows the dry voice sum.
+    // DC blocker on the voice sum, then the effects; the ducker follows the (DC-free) dry voice sum.
+    dcBlock_[0].process(l, n);
+    dcBlock_[1].process(r, n);
     const float duck = duckEnv_.process(l, r, n);
     chorus_.process(l, r, n, s.fx.chorus, globalMod_.chorusMix);
     delay_.process(l, r, n, delayRes_, globalMod_.delayMix, duck);

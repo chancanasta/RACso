@@ -787,3 +787,32 @@ TEST_CASE("engine fx chain stays finite with everything on and the reverb rings 
     // The synth's amp release is short compared with the 6 s reverb: energy remains late on.
     REQUIRE(rms(tail, 12000, 24000) > 1.0e-4);
 }
+
+TEST_CASE("DC blocker removes offset, keeps bass, returns to exact silence", "[fx][dc]")
+{
+    constexpr double sr = 48000.0;
+    fx::DcBlocker b;
+    b.prepare(sr, 5.0);
+
+    // A 40 Hz sine riding on a 0.3 offset: after settling, the mean is ~0 and the sine keeps its level.
+    std::vector<float> x(static_cast<size_t>(sr * 2));
+    for (size_t i = 0; i < x.size(); ++i)
+        x[i] = 0.3f + 0.5f * static_cast<float>(std::sin(2.0 * std::numbers::pi * 40.0 * static_cast<double>(i) / sr));
+    for (size_t i = 0; i < x.size(); i += 32)
+        b.process(x.data() + i, static_cast<int>(std::min<size_t>(32, x.size() - i)));
+    double mean = 0.0, peak = 0.0;
+    for (size_t i = x.size() / 2; i < x.size(); ++i) // last second
+    {
+        mean += x[i];
+        peak = std::max(peak, static_cast<double>(std::abs(x[i])));
+    }
+    mean /= static_cast<double>(x.size() / 2);
+    CHECK(std::abs(mean) < 1.0e-3);
+    CHECK(std::abs(20.0 * std::log10(peak / 0.5)) < 0.1); // 40 Hz: about -0.07 dB
+
+    // Then silence: the tail decays and becomes exactly zero (no endless exponential tail).
+    std::vector<float> z(static_cast<size_t>(sr), 0.0f);
+    for (size_t i = 0; i < z.size(); i += 32)
+        b.process(z.data() + i, 32);
+    CHECK(std::all_of(z.end() - 4800, z.end(), [](float v) { return v == 0.0f; }));
+}

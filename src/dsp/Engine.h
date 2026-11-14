@@ -43,6 +43,11 @@ class WaveBank;
 // the sub-block. While the arp is on, the sustain pedal acts as an arp hold instead of reaching
 // the voices. Toggling the arp hands held keys over without stuck or lost notes.
 //
+// DC: the stereo voice sum first passes a ~5 Hz DC blocker (fx::DcBlocker, one per channel), so
+// hard sync's truncated cycles (and any other offset) never reach the FX feedback paths, the
+// limiter or the output. The delay ducker follows the voice sum after the blocker (the dry signal
+// as heard, without an offset that would hold the ducker down).
+//
 // FX: chorus -> stereo delay -> FDN reverb run on the stereo voice sum, before the master volume
 // and the safety limiter. The globally computed FX mix offsets (mod matrix + macros) are passed to
 // the effects as `mixOffset`. Synced delay times resolve with the host BPM while the host plays,
@@ -138,6 +143,7 @@ private:
     Chorus chorus_;
     StereoDelay delay_;
     FdnReverb reverb_;
+    fx::DcBlocker dcBlock_[2];  // ~5 Hz high-pass on the voice sum (L, R), before the ducker and the FX
     fx::EnvelopeFollower duckEnv_;
     DelayParams delayRes_; // delay settings with tempo-synced times resolved to seconds
     Lfo globalLfo_[2];
