@@ -155,6 +155,12 @@ void RacsoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     // learn first; one it consumes (mapped, or captured by an armed learn) never reaches the engine.
     bool learnConsumed = false;
     int capturedCC = -1; // (channel - 1) << 7 | cc of a CC captured by an armed learn in this block
+    // A pedal held when CC 64 became learned would never see its release: release it once per
+    // channel when CC 64 starts being consumed there (the flag resets while CC 64 is unmapped).
+    uint16_t sustainOffNeeded = 0;
+    for (int ch = 0; ch < 16; ++ch)
+        if (!midiLearn_.isMapped(ch + 1, 64))
+            sustainReleased_.reset(static_cast<size_t>(ch));
     for (const auto meta : midi)
     {
         if (meta.numBytes < 2)
@@ -171,10 +177,15 @@ void RacsoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         else if (type == 0xB0 && meta.numBytes >= 3)
         {
             const int channel = (meta.data[0] & 0x0F) + 1, cc = meta.data[1] & 0x7F, value = meta.data[2] & 0x7F;
-            if (const bool armed = midiLearn_.isArmed(); armed || midiLearn_.isMapped(channel, cc))
+            if (midiLearn_.consumes(channel, cc)) // never a channel-mode CC (>= 120)
             {
-                if (armed)
-                    capturedCC = (channel - 1) << 7 | cc;
+                if (!midiLearn_.isMapped(channel, cc))
+                    capturedCC = (channel - 1) << 7 | cc; // captured by the armed learn
+                if (cc == 64 && !sustainReleased_.test(static_cast<size_t>(channel - 1)))
+                {
+                    sustainReleased_.set(static_cast<size_t>(channel - 1));
+                    sustainOffNeeded = static_cast<uint16_t>(sustainOffNeeded | (1u << (channel - 1)));
+                }
                 midiLearn_.handleCC(channel, cc, value);
                 learnConsumed = true;
                 continue;
@@ -229,6 +240,12 @@ void RacsoProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             merged_.addEvent(msg, 3, 0);
             sentModWheel_ = modWheel;
         }
+        for (int ch = 0; ch < 16; ++ch)
+            if ((sustainOffNeeded >> ch) & 1u)
+            {
+                const uint8_t off[3] = { static_cast<uint8_t>(0xB0 | ch), 64, 0 };
+                merged_.addEvent(off, 3, 0);
+            }
         if (!learnConsumed)
         {
             merged_.addEvents(midi, 0, -1, 0);

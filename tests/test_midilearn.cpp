@@ -312,3 +312,106 @@ TEST_CASE("knob context menu offers learn, clear, reset, copy and paste", "[midi
     REQUIRE(knob != nullptr);
     CHECK(knob->onContextMenu != nullptr);
 }
+
+TEST_CASE("channel-mode ccs 120-127 are never learned and still reach the engine", "[midilearn]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir, tmp.dir.getChildFile("settings.xml"));
+    proc.prepareToPlay(48000.0, 256);
+    setParam(proc, pid::aenvRelease, 0.0005f); // released voices end within a block or two
+    auto& learn = proc.midiLearn();
+
+    for (int cc = 120; cc < 128; ++cc)
+        CHECK_FALSE(MidiLearn::isLearnable(cc));
+    CHECK(MidiLearn::isLearnable(119));
+
+    // Armed: a host's "all notes off" on transport stop is ignored by the learn ...
+    processWith(proc, { juce::MidiMessage::noteOn(1, 60, 0.8f), juce::MidiMessage::noteOn(1, 64, 0.8f) });
+    REQUIRE(proc.engine().voices().activeVoiceCount() > 0);
+    learn.arm(pid::fltCutoff);
+    processWith(proc, { juce::MidiMessage::controllerEvent(1, 123, 0) });
+    for (int i = 0; i < 20; ++i)
+        processWith(proc, {});
+    // ... reaches the engine (the voices are released) ...
+    CHECK(proc.engine().voices().activeVoiceCount() == 0);
+    // ... and leaves the learn armed with no mapping.
+    proc.dispatchPendingMidiLearn();
+    CHECK(learn.isArmed());
+    CHECK_FALSE(learn.mappingFor(pid::fltCutoff).has_value());
+    learn.handleCC(1, 120, 0);
+    learn.handleCC(1, 127, 0);
+    CHECK(learn.isArmed());
+    CHECK_FALSE(learn.isMapped(1, 120));
+
+    // The next ordinary CC is the one captured.
+    learn.handleCC(1, 74, 127);
+    proc.dispatchPendingMidiLearn();
+    REQUIRE(learn.mappingFor(pid::fltCutoff).has_value());
+    CHECK(learn.mappingFor(pid::fltCutoff)->cc == 74);
+}
+
+TEST_CASE("fromTree drops channel-mode cc mappings from old settings", "[midilearn]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    const auto settingsFile = tmp.dir.getChildFile("settings.xml");
+    {
+        // A settings file holding a bad mapping (CC 123) next to a good one.
+        juce::ValueTree tree("MidiLearn");
+        tree.appendChild(juce::ValueTree("Map").setProperty("param", pid::fltRes, nullptr).setProperty("channel", 1, nullptr).setProperty("cc", 123, nullptr), nullptr);
+        tree.appendChild(juce::ValueTree("Map").setProperty("param", pid::fltCutoff, nullptr).setProperty("channel", 1, nullptr).setProperty("cc", 74, nullptr), nullptr);
+        Settings s(settingsFile);
+        s.set("midiLearn", tree.toXmlString());
+        s.save();
+    }
+    RacsoProcessor proc(tmp.dir, settingsFile);
+    CHECK_FALSE(proc.midiLearn().mappingFor(pid::fltRes).has_value());
+    CHECK_FALSE(proc.midiLearn().isMapped(1, 123));
+    CHECK(proc.midiLearn().mappingFor(pid::fltCutoff).has_value());
+    CHECK(proc.midiLearn().toTree().getNumChildren() == 1);
+
+    // CC 123 therefore still reaches the engine.
+    proc.prepareToPlay(48000.0, 256);
+    setParam(proc, pid::aenvRelease, 0.0005f);
+    processWith(proc, { juce::MidiMessage::noteOn(1, 60, 0.8f) });
+    REQUIRE(proc.engine().voices().activeVoiceCount() > 0);
+    processWith(proc, { juce::MidiMessage::controllerEvent(1, 123, 0) });
+    for (int i = 0; i < 20; ++i)
+        processWith(proc, {});
+    CHECK(proc.engine().voices().activeVoiceCount() == 0);
+}
+
+TEST_CASE("learning cc 64 releases a held sustain pedal once", "[midilearn]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    TempDir tmp;
+    RacsoProcessor proc(tmp.dir, tmp.dir.getChildFile("settings.xml"));
+    proc.prepareToPlay(48000.0, 256);
+    setParam(proc, pid::aenvRelease, 0.0005f);
+
+    // Pedal down (built-in handling), then a note played and released: it sustains.
+    processWith(proc, { juce::MidiMessage::controllerEvent(1, 64, 127), juce::MidiMessage::noteOn(1, 60, 0.8f) });
+    processWith(proc, { juce::MidiMessage::noteOff(1, 60) });
+    for (int i = 0; i < 20; ++i)
+        processWith(proc, {});
+    REQUIRE(proc.engine().voices().activeVoiceCount() > 0);
+
+    // The pedal's CC 64 is learned while held: the engine gets one sustain-off, so the note ends.
+    proc.midiLearn().arm(pid::fltCutoff);
+    processWith(proc, { juce::MidiMessage::controllerEvent(1, 64, 127) });
+    for (int i = 0; i < 20; ++i)
+        processWith(proc, {});
+    CHECK(proc.engine().voices().activeVoiceCount() == 0);
+    proc.dispatchPendingMidiLearn();
+    REQUIRE(proc.midiLearn().isMapped(1, 64));
+
+    // From now on CC 64 only drives the learned parameter: notes release normally.
+    processWith(proc, { juce::MidiMessage::controllerEvent(1, 64, 127), juce::MidiMessage::noteOn(1, 62, 0.8f) });
+    processWith(proc, { juce::MidiMessage::noteOff(1, 62) });
+    for (int i = 0; i < 20; ++i)
+        processWith(proc, {});
+    CHECK(proc.engine().voices().activeVoiceCount() == 0);
+    proc.dispatchPendingMidiLearn();
+    CHECK(proc.apvts.getParameter(pid::fltCutoff)->getValue() == Catch::Approx(1.0f));
+}

@@ -217,6 +217,7 @@ private:
     std::bitset<16 * 128> uiNoteSounding_;  // audio thread: UI note-ons delivered to the engine
     std::atomic<int> uiDiscardCount_ { 0 }; // backlog to drop at the next block (prepare / release)
     bool releaseUiNotes_ = false;           // audio thread: note-offs owed after a discard
+    std::bitset<16> sustainReleased_;       // audio thread: sustain-off sent since CC 64 became learned
     std::atomic<int> uiBend_ { 8192 }, uiModWheel_ { 0 };
     int sentBend_ = 8192, sentModWheel_ = 0; // audio thread: last values emitted
     juce::MidiBuffer merged_; // UI MIDI + host MIDI; storage reserved up front, reused every block

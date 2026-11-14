@@ -24,11 +24,19 @@ namespace racso
 //   mappings and calls setValueNotifyingHost. When the FIFO is full a value is dropped (the next one
 //   repairs it); a capture is never dropped: the learn simply stays armed for the next CC.
 // - arm / disarm / clear / fromTree / toTree / mappingFor: message thread.
+//
+// Channel-mode messages (CC 120-127: all sound off, reset controllers, all notes off, ...) are never
+// learnable: an armed learn ignores them (they reach the engine as usual) and install / fromTree
+// refuse them, so a stray "all notes off" from a host's transport stop can never be captured and
+// then swallowed forever.
 class MidiLearn
 {
 public:
     static constexpr int kChannels = 16, kControllers = 128;
     static constexpr int kFifoCapacity = 1024;
+    static constexpr int kFirstChannelModeCC = 120; // CCs >= this are channel-mode messages
+
+    static constexpr bool isLearnable(int cc) noexcept { return cc >= 0 && cc < kFirstChannelModeCC; }
 
     struct Mapping
     {
@@ -45,10 +53,13 @@ public:
     bool isArmed() const noexcept { return armed_.load(std::memory_order_acquire) >= 0; }
     juce::String armedParam() const; // empty when not armed
 
-    // Audio thread (lock-free, no allocation). channel 1..16, cc 0..127, value 0..127.
+    // Audio thread (lock-free, no allocation). channel 1..16, cc 0..127, value 0..127. Channel-mode
+    // CCs (>= 120) are ignored, also while armed.
     void handleCC(int channel, int cc, int value) noexcept;
     // Audio thread: whether this CC is currently mapped (its built-in handling is then skipped).
     bool isMapped(int channel, int cc) const noexcept;
+    // Audio thread: whether handleCC would consume this CC (mapped, or captured by an armed learn).
+    bool consumes(int channel, int cc) const noexcept { return isLearnable(cc) && (isArmed() || isMapped(channel, cc)); }
 
     void clear(const juce::String& paramId);
     void clearAll();
@@ -76,7 +87,7 @@ private:
     static int slot(int channel, int cc) noexcept { return (channel - 1) * kControllers + cc; }
     int indexOf(const juce::String& paramId) const;
     bool push(const Event&) noexcept;
-    void install(int param, int channel, int cc); // message thread
+    bool install(int param, int channel, int cc); // message thread; false for a channel-mode CC
     bool removeParam(int param);                  // message thread
     void changed();
 

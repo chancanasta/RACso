@@ -45,8 +45,8 @@ bool MidiLearn::push(const Event& e) noexcept
 
 void MidiLearn::handleCC(int channel, int cc, int value) noexcept
 {
-    if (channel < 1 || channel > kChannels || cc < 0 || cc >= kControllers)
-        return;
+    if (channel < 1 || channel > kChannels || !isLearnable(cc))
+        return; // channel-mode CCs are never captured or mapped
     const auto v = static_cast<uint8_t>(juce::jlimit(0, 127, value));
 
     if (armed_.load(std::memory_order_acquire) >= 0)
@@ -71,7 +71,7 @@ void MidiLearn::handleCC(int channel, int cc, int value) noexcept
 
 bool MidiLearn::isMapped(int channel, int cc) const noexcept
 {
-    if (channel < 1 || channel > kChannels || cc < 0 || cc >= kControllers)
+    if (channel < 1 || channel > kChannels || !isLearnable(cc))
         return false;
     return table_[static_cast<size_t>(slot(channel, cc))].load(std::memory_order_acquire) >= 0;
 }
@@ -88,10 +88,13 @@ bool MidiLearn::removeParam(int param)
     return removed;
 }
 
-void MidiLearn::install(int param, int channel, int cc)
+bool MidiLearn::install(int param, int channel, int cc)
 {
+    if (channel < 1 || channel > kChannels || !isLearnable(cc))
+        return false;
     removeParam(param); // one CC per parameter
     table_[static_cast<size_t>(slot(channel, cc))].store(static_cast<int16_t>(param), std::memory_order_release); // one parameter per CC
+    return true;
 }
 
 void MidiLearn::changed()
@@ -158,9 +161,9 @@ void MidiLearn::fromTree(const juce::ValueTree& tree)
         const int param = indexOf(map.getProperty("param").toString());
         const int channel = map.getProperty("channel", 0);
         const int cc = map.getProperty("cc", -1);
-        if (param < 0 || channel < 1 || channel > kChannels || cc < 0 || cc >= kControllers)
+        if (param < 0)
             continue;
-        install(param, channel, cc);
+        install(param, channel, cc); // refuses bad channels and channel-mode CCs (dropped on load)
     }
 }
 
@@ -174,11 +177,8 @@ bool MidiLearn::dispatchPending()
         if (e.param < 0 || static_cast<size_t>(e.param) >= params_.size())
             return;
         auto* p = params_[static_cast<size_t>(e.param)];
-        if (e.type == EventType::Learned)
-        {
-            install(e.param, e.channel, e.cc);
+        if (e.type == EventType::Learned && install(e.param, e.channel, e.cc))
             mappingChanged = true;
-        }
         if (p != nullptr)
             p->setValueNotifyingHost(static_cast<float>(e.value) / 127.0f);
     };
