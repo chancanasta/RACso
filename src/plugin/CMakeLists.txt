@@ -95,13 +95,19 @@ racso_apply_flags(racso_plugin_core)
 set(RACSO_PLUGIN_SOURCES
     PluginEntry.cpp)
 
+# VST added only when cmake/Vst2.cmake found a VST2 SDK (RACSO_HAS_VST2); see that file.
+set(RACSO_PLUGIN_FORMATS VST3 Standalone)
+if(RACSO_HAS_VST2)
+    list(APPEND RACSO_PLUGIN_FORMATS VST)
+endif()
+
 juce_add_plugin(RACso
     COMPANY_NAME "RACso Audio"
     BUNDLE_ID com.racsoaudio.racso
     PRODUCT_NAME "RACso"
     PLUGIN_MANUFACTURER_CODE Rcau
     PLUGIN_CODE Rcso
-    FORMATS VST3 Standalone
+    FORMATS ${RACSO_PLUGIN_FORMATS}
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE

@@ -48,6 +48,7 @@ set(RACSO_JUCE_DEFINITIONS
     JUCE_VST3_CAN_REPLACE_VST2=0)
 
 include(cmake/Asio.cmake) # appends JUCE_ASIO=1 and sets RACSO_ASIO_INCLUDE_DIR when the ASIO SDK is present
+include(cmake/Vst2.cmake) # sets RACSO_HAS_VST2 (and the juce_vst2_sdk target) when the VST2 SDK is present
 
 enable_testing()
 
