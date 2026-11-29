@@ -11,6 +11,9 @@ commercial plugin's code, presets, wavetables or artwork. All presets,
 waveforms and UI artwork are created for this project, and no "OSCar"
 branding appears anywhere in it.
 
+<img width="1495" height="902" alt="image" src="https://github.com/user-attachments/assets/94801740-a0d8-4d89-a1da-48289f33df8d" />
+
+
 ## Features
 
 - **Voices** — 1–16 note polyphony with Poly, Mono and hardware-style Duo
